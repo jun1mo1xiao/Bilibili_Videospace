@@ -4,15 +4,25 @@
   <meta charset="utf-8">
   <title>Bilibili工作台日志</title>
   <style>
-    :root { color-scheme: light dark; }
+    :root {
+      color-scheme: light dark;
+      --btn-bg: #23262b;
+      --btn-border: #555;
+      --btn-hover: #2c3036;
+      --muted: #9499a0;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --btn-bg: #ffffff; --btn-border: #c9ccd0; --btn-hover: #eef0f2; --muted: #6b7078; }
+    }
     body { font: 12px/1.6 Consolas, "Courier New", monospace; margin: 0; padding: 12px; background: #18191c; color: #d7dae0; }
     @media (prefers-color-scheme: light) { body { background: #f6f7f8; color: #1f2329; } }
     .bar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
-    button { padding: 5px 12px; cursor: pointer; border-radius: 6px; border: 1px solid #555; background: #23262b; color: inherit; }
-    button:hover { background: #2c3036; }
-    #meta { color: #9499a0; }
+    button { padding: 5px 12px; cursor: pointer; border-radius: 6px; border: 1px solid var(--btn-border); background: var(--btn-bg); color: inherit; }
+    button:hover { background: var(--btn-hover); }
+    #meta { color: var(--muted); }
     pre { white-space: pre-wrap; word-break: break-all; margin: 0; }
-    #count { color: #9499a0; }
+    #count { color: var(--muted); }
+    h3 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); }
   </style>
 </head>
 <body>
@@ -23,9 +33,9 @@
     <span id="meta"></span>
     <span id="count"></span>
   </div>
-  <h3 style="margin:14px 0 6px;font-size:13px;color:#9499a0">诊断</h3>
+  <h3>诊断</h3>
   <pre id="diag"></pre>
-  <h3 style="margin:14px 0 6px;font-size:13px;color:#9499a0">日志</h3>
+  <h3>日志</h3>
   <pre id="logs"></pre>
   <script src="debug.js"></script>
 </body>
