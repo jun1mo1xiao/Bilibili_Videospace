@@ -56,11 +56,13 @@
         try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); }
       }).join(' '),
     };
-    chrome.storage.local.get(LOG_KEY).then((got) => {
-      const arr = Array.isArray(got[LOG_KEY]) ? got[LOG_KEY].slice(-499) : [];
-      arr.push(line);
-      chrome.storage.local.set({ [LOG_KEY]: arr });
-    }).catch(() => {});
+    try {
+      chrome.storage.local.get(LOG_KEY).then((got) => {
+        const arr = Array.isArray(got[LOG_KEY]) ? got[LOG_KEY].slice(-499) : [];
+        arr.push(line);
+        chrome.storage.local.set({ [LOG_KEY]: arr });
+      }).catch(() => {});
+    } catch (e) { /* 扩展被重新加载后旧内容脚本的 context 失效，忽略即可 */ }
   }
 
   // ---------- 顶部标签栏（Shadow DOM） ----------
@@ -640,7 +642,9 @@
     applyBarTheme();
     hostEl.style.setProperty('--bili-ws-bar-h', h + 'px');
     document.documentElement.style.setProperty('--bili-ws-bar-h', h + 'px');
-    shiftStyle.textContent = `html { scroll-padding-top: ${BAR_HEIGHT}px !important; } html body { margin-top: ${BAR_HEIGHT}px !important; }`;
+    shiftStyle.textContent = `html { scroll-padding-top: ${BAR_HEIGHT}px !important; } html body { margin-top: ${BAR_HEIGHT}px !important; } `
+      // B站全局提示（Vant 的 .van-message-box，fixed top:16px 居中）默认会被标签栏盖住，整体下移一个标签栏高度
+      + `.van-message-box { transform: translate(-50%, ${BAR_HEIGHT}px) !important; }`;
     if (!disabled) {
       try { ensureShift(); shiftShadowTopBars(); } catch (e) {}
     }
@@ -1017,7 +1021,9 @@
   }
 
   // ---------- 状态 ----------
-  const sendBg = (msg) => chrome.runtime.sendMessage(msg).catch(() => null);
+  const sendBg = (msg) => {
+    try { return chrome.runtime.sendMessage(msg).catch(() => null); } catch (e) { return Promise.resolve(null); }
+  };
   async function loadState() {
     const got = await chrome.storage.local.get(STATE_KEY);
     if (got[STATE_KEY] && Array.isArray(got[STATE_KEY].tabs)) state = { closed: [], ...got[STATE_KEY] };
@@ -1136,7 +1142,7 @@
       const bvid = bvidOfLink(a);
       if (!bvid) return;
       // 带 bvid：后台按这个 BV 号精确放行新标签页，连续点开多个视频也不会串
-      chrome.runtime.sendMessage({ type: 'ARM_NATIVE_TAB', bvid }).catch(() => {});
+      try { chrome.runtime.sendMessage({ type: 'ARM_NATIVE_TAB', bvid }).catch(() => {}); } catch (e) {}
     }
   }, true);
 
@@ -1148,7 +1154,7 @@
     if (!bvid) return;
     if (modifierMatches(settings.newTabModifier, e)) {
       e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation();
-      chrome.runtime.sendMessage({ type: 'ADD_TAB', bvid, switchTo: false }).catch(() => {});
+      try { chrome.runtime.sendMessage({ type: 'ADD_TAB', bvid, switchTo: false }).catch(() => {}); } catch (err) {}
       dlog('new-tab modifier add tab', bvid);
       return;
     }
@@ -1189,7 +1195,7 @@
     // 只让后台通过 Bilibili 接口取标题，避免页面切换瞬间读到上一个视频的标题
     clearTimeout(titleTimer);
     titleTimer = setTimeout(() => {
-      chrome.runtime.sendMessage({ type: 'REGISTER_VIDEO', bvid }).catch(() => {});
+      try { chrome.runtime.sendMessage({ type: 'REGISTER_VIDEO', bvid }).catch(() => {}); } catch (e) {}
     }, 300);
   }
 

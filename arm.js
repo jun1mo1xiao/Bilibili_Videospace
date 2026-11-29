@@ -38,6 +38,8 @@
     if (!a) return;
     const bvid = bvidOf(a.href);
     if (!bvid) return;
-    chrome.runtime.sendMessage({ type: 'ARM_NATIVE_TAB', bvid }).catch(() => {});
+    try {
+      chrome.runtime.sendMessage({ type: 'ARM_NATIVE_TAB', bvid }).catch(() => {});
+    } catch (err) { /* 扩展被重新加载后旧内容脚本的 context 失效，忽略 */ }
   }, true);
 })();
