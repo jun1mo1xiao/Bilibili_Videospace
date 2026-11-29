@@ -148,6 +148,8 @@ const nativeArmed = new Map();      // bvid -> 过期时间
 let nativeTabUntil = 0;             // 只带时间、没有 BV 号时的兜底
 const nativeTabIds = new Set();     // 已按“浏览器原生标签页”放行过的 tabId
 const handledAbsorb = new Set();    // 已归并处理过的 tabId（30 秒内不再重复处理）
+// 从工作台标签栏把虚拟标签拖到浏览器标签栏：先按 BV 号放行新标签页，确认它出现后再把虚拟标签移出工作台。
+let pendingDragOut = null;          // { bvid, tabId, until }
 function markHandled(tabId) {
   handledAbsorb.add(tabId);
   setTimeout(() => handledAbsorb.delete(tabId), 30000);
@@ -320,6 +322,10 @@ chrome.tabs.onCreated.addListener((tab) => serial(async () => {
   if (consumeNativeArm(bvid) || Date.now() < nativeTabUntil) {
     nativeTabUntil = 0;
     nativeTabIds.add(tab.id);
+    // 这次原生标签页正是从工作台标签栏拖出去的：记下 tabId，DRAG_OUT_END 用它确认拖动成功
+    if (pendingDragOut && pendingDragOut.bvid === bvid && Date.now() < pendingDragOut.until) {
+      pendingDragOut.tabId = tab.id;
+    }
     return;
   }
   const state = await readState();
@@ -484,6 +490,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (typeof msg.bvid === 'string' && msg.bvid) armNativeTab(msg.bvid);
     else nativeTabUntil = Math.max(nativeTabUntil, Date.now() + ARM_TTL);
     sendResponse({ ok: true });
+    return true;
+  }
+  if (msg.type === 'DRAG_OUT_ARM' && typeof msg.bvid === 'string') {
+    // 虚拟标签开始往外拖：放行这个 BV 号的新标签页，并等 dragend 来确认
+    pendingDragOut = { bvid: msg.bvid, tabId: null, until: Date.now() + 10000 };
+    armNativeTab(msg.bvid);
+    sendResponse({ ok: true });
+    return true;
+  }
+  if (msg.type === 'DRAG_OUT_END' && typeof msg.bvid === 'string') {
+    // 不放进 serial：要一边等 onCreated 写 tabId，一边让事件队列继续跑
+    (async () => {
+      const pending = pendingDragOut;
+      if (!pending || pending.bvid !== msg.bvid) return sendResponse({ ok: false });
+      const end = Date.now() + 2500;
+      while (!pending.tabId && Date.now() < end) await sleep(100);
+      pendingDragOut = null;
+      sendResponse({ ok: !!pending.tabId, tabId: pending.tabId || null });
+    })().catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (msg.type === 'ADD_TAB' && typeof msg.bvid === 'string') {

@@ -41,6 +41,7 @@
   let lastSwitchResult = null;
   let disabled = false; // 本标签页不是宿主（原生标签页）时，关闭所有工作台逻辑
   let confirmedHost = false; // 后台确认过“本标签页就是工作台宿主”（PING 用）
+  let dragOutBvid = null; // 正在从标签栏往外拖的虚拟标签（HTML5 拖拽）
 
   const log = (...args) => console.log('[Bilibili工作台]', ...args);
   const extVersion = () => {
@@ -106,6 +107,7 @@
       }
       .tab:hover { background: var(--ws-tab-hover, #2c3036); }
       .tab.active { border-color: var(--ws-accent, #fb7299); background: var(--ws-tab-active-bg, #33232a); }
+      .tab.dragging { opacity: .45; }
       .tab .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
       .tab .close { color: var(--ws-close, #7d838c); font-size: 14px; line-height: 1; padding: 0 1px; flex: 0 0 auto; }
       .tab .close:hover { color: var(--ws-accent, #fb7299); }
@@ -693,6 +695,39 @@
         }
         switchTo(t.bvid);
       });
+      // 把虚拟标签拖到浏览器标签栏：浏览器会按拖拽数据里的 URL 新开一个标签页；
+      // 后台提前按 BV 号把它标记为“原生标签”（不归并），确认新标签页出现后再把虚拟标签移出工作台。
+      el.draggable = true;
+      el.addEventListener('dragstart', (ev) => {
+        if (disabled) { ev.preventDefault(); return; }
+        if (ev.target === close || (close.contains && close.contains(ev.target))) { ev.preventDefault(); return; }
+        const url = `https://www.bilibili.com/video/${t.bvid}/`;
+        dragOutBvid = t.bvid;
+        try {
+          ev.dataTransfer.effectAllowed = 'copyLink';
+          ev.dataTransfer.setData('text/uri-list', url);
+          ev.dataTransfer.setData('text/plain', url);
+          ev.dataTransfer.setDragImage(el, 20, 16);
+        } catch (e) { /* 某些环境不支持自定义拖动图 */ }
+        el.classList.add('dragging');
+        try { chrome.runtime.sendMessage({ type: 'DRAG_OUT_ARM', bvid: t.bvid }).catch(() => {}); } catch (e) {}
+        dlog('drag out start', t.bvid);
+      });
+      el.addEventListener('dragend', () => {
+        el.classList.remove('dragging');
+        const bvid = dragOutBvid;
+        dragOutBvid = null;
+        if (!bvid) return;
+        // 拖回页面里（没有新标签页产生）时后台会返回 ok:false，此时保持原样。
+        try {
+          chrome.runtime.sendMessage({ type: 'DRAG_OUT_END', bvid }).then((resp) => {
+            if (resp && resp.ok) {
+              dlog('drag out done', bvid);
+              removeTab(bvid);
+            }
+          }).catch(() => {});
+        } catch (e) {}
+      });
       tabsEl.appendChild(el);
     }
     applyTabWidthStyle();
@@ -1166,6 +1201,19 @@
       e.stopPropagation();
       return;
     }
+  }, true);
+
+  // 从标签栏把虚拟标签往外拖时，不让浏览器把 URL 拖进页面里触发整页导航；
+  // 拖到浏览器标签栏（页面之外）由浏览器自己处理，页面收不到 dragover/drop。
+  window.addEventListener('dragover', (e) => {
+    if (!dragOutBvid) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'none'; } catch (err) {}
+  }, true);
+  window.addEventListener('drop', (e) => {
+    if (!dragOutBvid) return;
+    e.preventDefault();
+    e.stopPropagation();
   }, true);
 
   // ---------- 主世界消息 ----------
