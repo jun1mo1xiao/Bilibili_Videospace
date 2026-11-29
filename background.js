@@ -8,6 +8,7 @@
 const STATE_KEY = 'biliWsState';
 const SETTINGS_KEY = 'biliWsSettings';
 const VIDEO_RE = /^https:\/\/www\.bilibili\.com\/video\/(BV[0-9A-Za-z]+)/;
+const BLANK_URL = chrome.runtime.getURL('blank.html');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bvidFromUrl = (url) => {
@@ -139,17 +140,28 @@ function serial(fn) {
   return queue;
 }
 
-// Ctrl/Cmd+点击 Bilibili 视频链接时，浏览器会开一个原生新标签页；这个标记用来告诉后台“别归并这个标签页”
-let nativeTabUntil = 0;
-const nativeTabIds = new Set();
-let lastAbsorbAt = 0;
-const handledAbsorb = new Set(); // 已归并处理过的 tabId（30 秒内不再重复处理）
+// Ctrl/Cmd+点击 Bilibili 视频链接时，浏览器会开一个原生新标签页。
+// 按 BV 号记一个 4 秒有效的标记，由 tabs.onCreated 消费：比“全局时间窗口”更准，
+// 连续点开多个视频时不会被别的标签页抢走标记。
+const ARM_TTL = 4000;
+const nativeArmed = new Map();      // bvid -> 过期时间
+let nativeTabUntil = 0;             // 只带时间、没有 BV 号时的兜底
+const nativeTabIds = new Set();     // 已按“浏览器原生标签页”放行过的 tabId
+const handledAbsorb = new Set();    // 已归并处理过的 tabId（30 秒内不再重复处理）
 function markHandled(tabId) {
   handledAbsorb.add(tabId);
   setTimeout(() => handledAbsorb.delete(tabId), 30000);
-}          // 用来判断“一批同时打开的视频”
-let suppressHostRecreate = false; // CLOSE_WORKSPACE 时不要后台重建
-let backgroundHostCreating = false; // 正在后台创建宿主
+}
+function armNativeTab(bvid) {
+  if (bvid) nativeArmed.set(bvid, Date.now() + ARM_TTL);
+  else nativeTabUntil = Date.now() + ARM_TTL;
+}
+function consumeNativeArm(bvid) {
+  if (!bvid) return false;
+  const until = nativeArmed.get(bvid) || 0;
+  nativeArmed.delete(bvid);
+  return until > Date.now();
+}
 
 function settingsOrDefault(s) {
   return Object.assign({ absorbSwitch: 'last', afterCloseAll: 'empty', autoRestoreTabs: false }, s || {});
@@ -170,6 +182,19 @@ function hostIsVideoPage(host) {
   return !!bvidFromUrl(host && (host.pendingUrl || host.url));
 }
 
+// 空白工作台（blank.html）也是合法宿主：它不显示虚拟标签，但可以被导航到视频。
+function isBlankHost(host) {
+  const url = String(host && (host.pendingUrl || host.url) || '');
+  return url.startsWith(BLANK_URL);
+}
+
+// 宿主登记只有在“仍然是 B 站视频页或空白工作台”时才可信。
+// 用户把宿主标签页导航到别的网站 / B 站动态页后，这条登记必须作废，
+// 否则后面的收编逻辑会去关掉或导航一个无关标签页。
+function isUsableHost(host) {
+  return !!host && (hostIsVideoPage(host) || isBlankHost(host));
+}
+
 // 空白工作台上的“最近关闭”列表只记录状态；空白页本身不显示虚拟标签，
 // 所以收进视频后必须把宿主导航到该视频，用户才能看见。
 async function showFirstTabOnBlankHost() {
@@ -183,11 +208,48 @@ async function showFirstTabOnBlankHost() {
 
 async function getHostTab(state) {
   if (!state.hostTabId) return null;
+  let host = null;
   try {
-    return await chrome.tabs.get(state.hostTabId);
+    host = await chrome.tabs.get(state.hostTabId);
   } catch (e) {
     return null;
   }
+  // 登记失效（宿主标签页已不是 B 站视频页/空白页）：只作废登记，虚拟标签原样保留。
+  // 这里顺手写回存储，避免每个调用点各自记得清理。
+  if (!isUsableHost(host)) {
+    state.hostTabId = null;
+    writeState(state).catch(() => {});
+    return null;
+  }
+  return host;
+}
+
+// 问一个标签页“你现在真的是工作台宿主吗”。PING 由 content.js 回答：
+// 已经 stepDown 的原生标签页、普通 B 站页面都会失败或回答 false。
+async function pingIsHost(tabId) {
+  try {
+    const resp = await chrome.tabs.sendMessage(tabId, { type: 'PING' });
+    return !!(resp && resp.isHost);
+  } catch (e) {
+    return false;
+  }
+}
+
+// 登记丢了、但窗口里可能还有一个仍在工作的宿主页（页面没刷新/没关）。
+// 找到它就重新登记，避免同时出现两个工作台页面。
+async function findExistingHost(windowId, exceptTabId) {
+  let candidates = [];
+  try {
+    candidates = await chrome.tabs.query({ windowId, url: 'https://www.bilibili.com/video/*' });
+  } catch (e) {
+    return null;
+  }
+  for (const t of candidates) {
+    if (t.id === exceptTabId) continue;
+    if (nativeTabIds.has(t.id)) continue;
+    if (await pingIsHost(t.id)) return t;
+  }
+  return null;
 }
 
 async function switchHostTo(bvid, activate = true) {
@@ -202,6 +264,9 @@ async function switchHostTo(bvid, activate = true) {
   }
   const isVideoPage = !!bvidFromUrl(host.pendingUrl || host.url);
   if (!isVideoPage) {
+    // getHostTab 已经校验过：不是视频页就只可能是空白工作台。
+    // 其它页面绝不能被当成宿主导航走（用户可能正在那个标签页里做别的事）。
+    if (!isBlankHost(host)) return false;
     try { await chrome.tabs.update(host.id, { url: `https://www.bilibili.com/video/${bvid}/` }); } catch (e) {}
     return true;
   }
@@ -232,6 +297,9 @@ async function absorbExistingTabs() {
   for (const t of others) {
     if (t.id === host.id) continue;
     if (nativeTabIds.has(t.id)) continue;
+    // 页面自己回答“我是宿主”时绝不能当重复标签关掉：
+    // 可能是登记丢了、但工作台其实还开着的那个页面。
+    if (await pingIsHost(t.id)) continue;
     const bvid = bvidFromUrl(t.url);
     if (!bvid) continue;
     const info = await fetchVideoInfo(bvid);
@@ -248,17 +316,8 @@ chrome.tabs.onCreated.addListener((tab) => serial(async () => {
   const bvid = bvidFromUrl(tab.pendingUrl || tab.url);
   if (!bvid) return;
   if (handledAbsorb.has(tab.id)) return;
-  if (backgroundHostCreating) {
-    backgroundHostCreating = false;
-    const st = await readState();
-    st.hostTabId = tab.id;
-    upsertTab(st, bvid);
-    if (!st.active) st.active = bvid;
-    await writeState(st);
-    return;
-  }
   // Ctrl/Cmd+点击打开的原生标签页：不归并，保留为普通 Bilibili 页面
-  if (Date.now() < nativeTabUntil) {
+  if (consumeNativeArm(bvid) || Date.now() < nativeTabUntil) {
     nativeTabUntil = 0;
     nativeTabIds.add(tab.id);
     return;
@@ -272,20 +331,28 @@ chrome.tabs.onCreated.addListener((tab) => serial(async () => {
   }
   const host = await getHostTab(state);
   if (!host) {
-    state.hostTabId = tab.id;
+    // 宿主登记丢失/失效（宿主标签页被导航去了别的网站，或旧会话的 id 指到了别的页）。
+    // 这时绝不能把这个新视频标签页关掉：让它当新的宿主页，视频数据和虚拟标签全部保留。
+    // 如果窗口里其实还有活着的宿主页（只是登记丢了），优先把登记找回来。
+    const adopted = await findExistingHost(tab.windowId, tab.id);
+    const st = settingsOrDefault(await readSettings());
+    state.hostTabId = (adopted || tab).id;
     upsertTab(state, bvid);
-    state.active = bvid;
+    // 找回的宿主已经在放视频时，跟正常收编一样尊重“保持第一个打开的视频”设置
+    const shouldSwitch = !adopted || !hostIsVideoPage(adopted) || st.absorbSwitch !== 'first';
+    if (shouldSwitch) state.active = bvid;
     await writeState(state);
-    await absorbExistingTabs();
+    if (adopted) {
+      markHandled(tab.id);
+      try { await chrome.tabs.remove(tab.id); } catch (e) {}
+      if (shouldSwitch) await switchHostTo(bvid, false);
+    }
     return;
   }
   markHandled(tab.id);
   const info = await fetchVideoInfo(bvid);
   upsertTab(state, bvid, info);
   const st = settingsOrDefault(await readSettings());
-  const now = Date.now();
-  const burst = now - lastAbsorbAt < 4000;
-  lastAbsorbAt = now;
   // 宿主还停在空白工作台时没有“当前视频”可保持：无论 absorbSwitch 选什么，都必须让它切到这个视频。
   const shouldSwitch = !hostIsVideoPage(host) || st.absorbSwitch !== 'first';
   if (shouldSwitch) state.active = bvid;
@@ -297,7 +364,6 @@ chrome.tabs.onCreated.addListener((tab) => serial(async () => {
 // 宿主标签页关闭：清空宿主标记（虚拟标签列表是否清空取决于“自动恢复”设置）
 chrome.tabs.onRemoved.addListener((tabId) => serial(async () => {
   nativeTabIds.delete(tabId);
-  if (backgroundHostCreating) return; // 我们自己创建后台宿主的回调
   const state = await readState();
   if (state.hostTabId !== tabId) return;
   state.hostTabId = null;
@@ -309,6 +375,21 @@ chrome.tabs.onRemoved.addListener((tabId) => serial(async () => {
   }
   await writeState(state);
 }));
+
+// 宿主标签页被导航到别的网站 / B 站非视频页时，工作台宿主已经不存在了。
+// 这里只作废登记、保留虚拟标签：用户下次打开视频标签页时可以重新长出一个宿主，
+// 而不是让后台继续把一个无关标签页当成宿主（那会导致关错/导航错标签页）。
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  const url = String(changeInfo.url || '');
+  if (!url) return;
+  serial(async () => {
+    const state = await readState();
+    if (state.hostTabId !== tabId) return;
+    if (bvidFromUrl(url) || url.startsWith(BLANK_URL)) return;
+    state.hostTabId = null;
+    await writeState(state);
+  });
+});
 
 // 整窗关闭（点窗口右上角 ×）可能在浏览器退出过程中发生：service worker 要么没被唤醒，
 // 要么写了状态但进程先退出、storage 没落盘。这里在下次浏览器启动时按设置补做一次清理。
@@ -365,7 +446,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     serial(async () => {
       const state = await readState();
       const host = await getHostTab(state);
-      suppressHostRecreate = true;
       if (host) { try { await chrome.tabs.remove(host.id); } catch (e) {} }
       sendResponse({ ok: true });
     });
@@ -399,8 +479,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'ARM_NATIVE_TAB') {
-    // content script 在 Ctrl/Cmd+点击链接时提前通知：下一个新标签页保持原生
-    nativeTabUntil = Math.max(nativeTabUntil, Number(msg.until) || Date.now() + 4000);
+    // content script / arm.js 在 Ctrl/Cmd+点击链接时提前通知：这个 BV 的新标签页保持浏览器原生。
+    // 优先按 BV 号精确匹配；只有老版本内容脚本没带 bvid 时才退回时间窗口。
+    if (typeof msg.bvid === 'string' && msg.bvid) armNativeTab(msg.bvid);
+    else nativeTabUntil = Math.max(nativeTabUntil, Date.now() + ARM_TTL);
     sendResponse({ ok: true });
     return true;
   }
@@ -439,20 +521,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ isHost: true, state });
         return;
       }
-      if (!state.hostTabId) {
-        state.hostTabId = tabId;
-        if (bvid) {
-          const info = await fetchVideoInfo(bvid);
-          upsertTab(state, bvid, info);
-          state.active = bvid;
+      let other = await getHostTab(state);
+      // 登记丢了、但窗口里还有一个仍在工作的宿主页（页面没刷新/没关）：把登记找回来。
+      // 当前标签当作普通 B 站页面，不关、也不收编，用户不会丢东西。
+      if (!other) {
+        const adopted = await findExistingHost(sender.tab.windowId, tabId);
+        if (adopted) {
+          state.hostTabId = adopted.id;
+          await writeState(state);
+          sendResponse({ isHost: false, keep: true });
+          return;
         }
-        await writeState(state);
-        sendResponse({ isHost: true, state });
-        await absorbExistingTabs();
-        return;
       }
-      const other = await getHostTab(state);
-      // 宿主标签页已经不在了（扩展重载/关闭后常见）：当前标签接管
+      // 真的没有宿主：当前标签接管，视频写进虚拟标签列表
       if (!other) {
         state.hostTabId = tabId;
         if (bvid) {
@@ -465,7 +546,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await absorbExistingTabs();
         return;
       }
-      // 当前标签是激活标签：优先让它当宿主，旧宿主让位（不关闭，避免误关用户标签）
+      // 当前标签是激活标签：优先让它当宿主，旧宿主让位（不关闭标签页）
       if (isActive) {
         state.hostTabId = tabId;
         if (bvid) {
@@ -475,8 +556,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         await writeState(state);
         sendResponse({ isHost: true, state });
-        // 旧宿主让位后关闭，避免同时存在两个 Bilibili 页面（它的 BV 号已经在虚拟标签列表里）
-        try { await chrome.tabs.remove(other.id); } catch (e) {}
+        // 旧宿主让位：B 站视频页只卸任（保留标签页和播放进度），空白工作台是扩展自己的页面，关掉即可。
+        if (isBlankHost(other)) {
+          try { await chrome.tabs.remove(other.id); } catch (e) {}
+        } else {
+          try { await chrome.tabs.sendMessage(other.id, { type: 'STEP_DOWN' }); } catch (e) {}
+        }
         return;
       }
       // 非激活的重复 Bilibili 页面：并入工作台后关闭
@@ -495,7 +580,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const state = await readState();
       const host = await getHostTab(state);
       // 只认真正的工作台标签页（B站视频页或空白工作台），避免被复用的旧 tabId 挡住登记
-      const hostAlive = host && (bvidFromUrl(host.url) || String(host.url || '').startsWith(chrome.runtime.getURL('blank.html')));
+      const hostAlive = host && isUsableHost(host);
       if (hostAlive && host.id !== tabId) {
         sendResponse({ isHost: false });
         return;

@@ -24,6 +24,18 @@
         "content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.bilibili.com/*"
+      ],
+      "exclude_matches": [
+        "https://www.bilibili.com/video/*"
+      ],
+      "js": [
+        "arm.js"
+      ],
+      "run_at": "document_start"
     }
   ],
   "action": {

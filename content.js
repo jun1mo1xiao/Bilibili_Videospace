@@ -40,6 +40,7 @@
   let expectedSwitch = null;
   let lastSwitchResult = null;
   let disabled = false; // 本标签页不是宿主（原生标签页）时，关闭所有工作台逻辑
+  let confirmedHost = false; // 后台确认过“本标签页就是工作台宿主”（PING 用）
 
   const log = (...args) => console.log('[Bilibili工作台]', ...args);
   const extVersion = () => {
@@ -1132,7 +1133,10 @@
     const a = e.target && e.target.closest && e.target.closest('a[href*="/video/BV"]');
     if (!a) return;
     if (modifierMatches(settings.nativeTabModifier, e)) {
-      chrome.runtime.sendMessage({ type: 'ARM_NATIVE_TAB', until: Date.now() + 4000 }).catch(() => {});
+      const bvid = bvidOfLink(a);
+      if (!bvid) return;
+      // 带 bvid：后台按这个 BV 号精确放行新标签页，连续点开多个视频也不会串
+      chrome.runtime.sendMessage({ type: 'ARM_NATIVE_TAB', bvid }).catch(() => {});
     }
   }, true);
 
@@ -1215,6 +1219,7 @@
   function stepDown() {
     if (disabled) return;
     disabled = true;
+    confirmedHost = false;
     hostEl.remove();
     shiftStyle.remove();
     resetShift();
@@ -1223,10 +1228,13 @@
     dlog('step down (不再是宿主)');
   }
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg) return;
     if (msg.type === 'SWITCH' && msg.bvid) switchTo(msg.bvid);
     else if (msg.type === 'STEP_DOWN') stepDown();
+    // 后台在“收编/找回宿主”之前会问一句：这个标签页现在真的是宿主吗？
+    // 只有已经拿到 isHost=true 的页面才回答是，避免把刚加载、其实不是宿主的页面当成宿主。
+    else if (msg.type === 'PING') sendResponse({ isHost: confirmedHost && !disabled });
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -1528,6 +1536,7 @@
         stepDown();
         return;
       }
+      confirmedHost = !!(resp && resp.isHost === true);
       if (resp && resp.state) { state = { closed: [], ...resp.state }; render(); }
     } catch (e) { /* 后台暂时不可用，仍然显示标签栏 */ }
 
