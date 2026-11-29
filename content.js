@@ -23,6 +23,7 @@
     drawerWidth: 260,          // 抽屉宽度（px），拖拽调宽后写回
     drawerCover: true,         // 抽屉里是否显示封面缩略图
     nativeTabModifier: 'ctrl', // 浏览器原生打开、工作台不拦截
+    keepNativeOnOtherPages: false, // 动态/首页/搜索页 Ctrl+点击：true=保持原生标签页，false=照常收进工作台
     newTabModifier: 'shift',     // 在工作台新开虚拟标签（不切过去）
     hideInWebFullscreen: true, // B站“网页全屏”时隐藏工作台标签栏
     barTheme: 'page',          // 标签栏配色：'page' 跟随当前页面 / 'system' 跟随浏览器深浅色 / 'fixed' 固定颜色
@@ -224,6 +225,7 @@
           <div class="field"><label>垂直标签页（快捷键）</label><input type="text" id="mDrawerShortcut" placeholder="Alt+Q"></div>
           <div class="field"><label><input type="checkbox" id="mDrawerCover"> 垂直标签页显示封面缩略图</label><div class="hint">用 B 站 CDN 的 160×96 缩略图，几十个标签也只占几 MB。</div></div>
           <div class="field"><label>浏览器原生打开（工作台不拦截）</label><select id="mNativeMod"><option value="ctrl">Ctrl / Cmd + 点击</option><option value="shift">Shift + 点击</option><option value="alt">Alt + 点击（Chrome 会吞掉）</option><option value="none">不设置</option></select></div>
+          <div class="field"><label><input type="checkbox" id="mKeepNative"> 在动态 / 首页 / 搜索页 Ctrl+点击时保持浏览器原生标签页（不自动收进工作台）</label><div class="hint">默认关闭：这些页面上 Ctrl+点击打开的视频仍会收进工作台。</div></div>
           <div class="field"><label>在工作台新开虚拟标签（不切过去）</label><select id="mNewMod"><option value="shift">Shift + 点击</option><option value="ctrl">Ctrl / Cmd + 点击</option><option value="alt">Alt + 点击（Chrome 会吞掉）</option><option value="none">不设置</option></select></div>
           <div class="field"><label>同时收进多个视频时</label><select id="mAbsorb"><option value="last">切换到最后一个打开的视频</option><option value="first">保持第一个打开的视频</option></select></div>
           <div class="field"><label>关闭全部虚拟标签后</label><select id="mAfterCloseAll"><option value="empty">显示空工作台界面</option><option value="closeTab">关闭本标签页</option></select></div>
@@ -1412,6 +1414,7 @@
     shadow.getElementById('mDrawerShortcut').value = settings.drawerShortcut;
     shadow.getElementById('mDrawerCover').checked = settings.drawerCover !== false;
     shadow.getElementById('mNativeMod').value = settings.nativeTabModifier;
+    shadow.getElementById('mKeepNative').checked = !!settings.keepNativeOnOtherPages;
     shadow.getElementById('mNewMod').value = settings.newTabModifier;
     shadow.getElementById('mAbsorb').value = settings.absorbSwitch;
     shadow.getElementById('mAfterCloseAll').value = settings.afterCloseAll;
@@ -1438,6 +1441,7 @@
       drawerWidth: Math.round(Number(settings.drawerWidth) || 260),
       drawerCover: shadow.getElementById('mDrawerCover').checked,
       nativeTabModifier: shadow.getElementById('mNativeMod').value,
+      keepNativeOnOtherPages: shadow.getElementById('mKeepNative').checked,
       newTabModifier: shadow.getElementById('mNewMod').value,
       hideInWebFullscreen: shadow.getElementById('mHideFs').checked,
       debug: shadow.getElementById('mDebug').checked,

@@ -11,6 +11,7 @@ const DEFAULTS = {
   drawerShortcut: 'Alt+Q',
   drawerCover: true,
   nativeTabModifier: 'ctrl',
+  keepNativeOnOtherPages: false,
   newTabModifier: 'shift',
   hideInWebFullscreen: true,
   barTheme: 'page',
@@ -34,6 +35,7 @@ async function load() {
   document.getElementById('drawerShortcut').value = s.drawerShortcut;
   document.getElementById('drawerCover').checked = s.drawerCover !== false;
   document.getElementById('nativeTabModifier').value = s.nativeTabModifier;
+  document.getElementById('keepNativeOnOtherPages').checked = !!s.keepNativeOnOtherPages;
   document.getElementById('newTabModifier').value = s.newTabModifier;
   document.getElementById('debug').checked = !!s.debug;
 }
@@ -66,6 +68,7 @@ document.getElementById('save').addEventListener('click', async () => {
     drawerShortcut: normalizeShortcut(document.getElementById('drawerShortcut').value, 'Alt+Q'),
     drawerCover: document.getElementById('drawerCover').checked,
     nativeTabModifier: document.getElementById('nativeTabModifier').value,
+    keepNativeOnOtherPages: document.getElementById('keepNativeOnOtherPages').checked,
     newTabModifier: document.getElementById('newTabModifier').value,
     debug: document.getElementById('debug').checked,
   };

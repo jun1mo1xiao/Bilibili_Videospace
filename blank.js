@@ -10,6 +10,7 @@ const DEFAULTS = {
   closeShortcut: 'Alt+W',
   restoreShortcut: 'Alt+T',
   nativeTabModifier: 'ctrl',
+  keepNativeOnOtherPages: false, // 动态/首页/搜索页 Ctrl+点击：true=保持原生标签页，false=照常收进工作台
   newTabModifier: 'shift',
   hideInWebFullscreen: true,
   barTheme: 'page',
@@ -128,6 +129,7 @@ function openSettings() {
   $('mCloseShortcut').value = settings.closeShortcut;
   $('mRestoreShortcut').value = settings.restoreShortcut;
   $('mNativeMod').value = settings.nativeTabModifier;
+  $('mKeepNative').checked = !!settings.keepNativeOnOtherPages;
   $('mNewMod').value = settings.newTabModifier;
   $('mAbsorb').value = settings.absorbSwitch;
   $('mAfterCloseAll').value = settings.afterCloseAll;
@@ -149,6 +151,7 @@ async function saveSettings() {
     closeShortcut: String($('mCloseShortcut').value || '').trim() || 'Alt+W',
     restoreShortcut: String($('mRestoreShortcut').value || '').trim() || 'Alt+T',
     nativeTabModifier: $('mNativeMod').value,
+    keepNativeOnOtherPages: $('mKeepNative').checked,
     newTabModifier: $('mNewMod').value,
     absorbSwitch: $('mAbsorb').value,
     afterCloseAll: $('mAfterCloseAll').value,

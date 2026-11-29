@@ -143,7 +143,7 @@ function serial(fn) {
 // Ctrl/Cmd+点击 Bilibili 视频链接时，浏览器会开一个原生新标签页。
 // 按 BV 号记一个 4 秒有效的标记，由 tabs.onCreated 消费：比“全局时间窗口”更准，
 // 连续点开多个视频时不会被别的标签页抢走标记。
-const ARM_TTL = 4000;
+const ARM_TTL = 8000;               // 有些页面会先开空白标签页再导航，ARM 要能撑到 content script 加载
 const nativeArmed = new Map();      // bvid -> 过期时间
 let nativeTabUntil = 0;             // 只带时间、没有 BV 号时的兜底
 const nativeTabIds = new Set();     // 已按“浏览器原生标签页”放行过的 tabId
@@ -318,6 +318,8 @@ chrome.tabs.onCreated.addListener((tab) => serial(async () => {
   const bvid = bvidFromUrl(tab.pendingUrl || tab.url);
   if (!bvid) return;
   if (handledAbsorb.has(tab.id)) return;
+  // CLAIM_HOST 可能先于 onCreated 到达（页面从缓存秒开）：它已经把这个标签页按原生放行了
+  if (nativeTabIds.has(tab.id)) return;
   // Ctrl/Cmd+点击打开的原生标签页：不归并，保留为普通 Bilibili 页面
   if (consumeNativeArm(bvid) || Date.now() < nativeTabUntil) {
     nativeTabUntil = 0;
@@ -353,6 +355,13 @@ chrome.tabs.onCreated.addListener((tab) => serial(async () => {
       try { await chrome.tabs.remove(tab.id); } catch (e) {}
       if (shouldSwitch) await switchHostTo(bvid, false);
     }
+    return;
+  }
+  // ARM_NATIVE_TAB 是异步消息：Service Worker 刚被唤醒、或页面在 click 里立刻 window.open 时，
+  // tabs.onCreated 可能先于 ARM 到达。这里等一小会儿再决定是否收编，给 ARM 留出时间。
+  await sleep(180);
+  if (consumeNativeArm(bvid) || nativeTabIds.has(tab.id)) {
+    nativeTabIds.add(tab.id);
     return;
   }
   markHandled(tab.id);
@@ -486,6 +495,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === 'ARM_NATIVE_TAB') {
     // content script / arm.js 在 Ctrl/Cmd+点击链接时提前通知：这个 BV 的新标签页保持浏览器原生。
+    // 非视频页是否发这条消息由 arm.js 按设置 keepNativeOnOtherPages 决定（默认关闭，照常收进工作台）。
     // 优先按 BV 号精确匹配；只有老版本内容脚本没带 bvid 时才退回时间窗口。
     if (typeof msg.bvid === 'string' && msg.bvid) armNativeTab(msg.bvid);
     else nativeTabUntil = Math.max(nativeTabUntil, Date.now() + ARM_TTL);
@@ -538,6 +548,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       const state = await readState();
       const bvid = bvidFromUrl(sender.tab.url || '');
+      // 有些页面（典型是 B站动态卡片）的 Ctrl+点击会先用 window.open 开一个空白标签页再导航，
+      // tabs.onCreated 那一刻拿不到视频 URL、收编不了；ARM 标记会一直留到这里，按原生标签保留。
+      if (consumeNativeArm(bvid)) {
+        nativeTabIds.add(tabId);
+        sendResponse({ isHost: false, keep: true });
+        return;
+      }
       let selfTab = null;
       try { selfTab = await chrome.tabs.get(tabId); } catch (e) {}
       const isActive = !!(selfTab && selfTab.active);
