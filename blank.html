@@ -59,7 +59,8 @@
     .recent::-webkit-scrollbar-thumb { background: rgba(128,128,128,.35); border-radius: 4px; }
     .recent .item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border-radius: 6px; background: var(--item-bg); cursor: pointer; }
     .recent .item:hover { background: var(--hover); }
-    .recent .t { overflow: hidden; white-space: normal; word-break: break-word; }
+    .recent .t { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: normal; word-break: break-word; }
+    .recent .r { flex: 0 0 auto; white-space: nowrap; }
     .recent .hint { color: var(--muted); }
 
     .modal-back { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.45); z-index: 100; }

@@ -96,6 +96,7 @@ async function render() {
     t.className = 't';
     t.textContent = item.title || item.bvid;
     const b = document.createElement('span');
+    b.className = 'r';
     b.textContent = '恢复';
     row.appendChild(t);
     row.appendChild(b);
