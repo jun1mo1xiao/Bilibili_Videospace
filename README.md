@@ -4,7 +4,7 @@
 > 除了页面顶部多一条标签栏，其余界面和功能完全还是 B站 自己的。
 > 同时开启大量视频页时大幅度节省内存。
 
-[![Version](https://img.shields.io/badge/version-1.4.2-fb7299)](https://github.com/wsz040826-sys/Bilibili_Videospace)
+[![Version](https://img.shields.io/badge/version-1.4.3-fb7299)](https://github.com/wsz040826-sys/Bilibili_Videospace)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Manifest](https://img.shields.io/badge/Manifest-V3-brightgreen)](https://developer.chrome.com/docs/extensions/develop/migrate)
 [![Platform](https://img.shields.io/badge/Edge%20%7C%20Chromium-Windows%20%7C%20macOS%20%7C%20Linux-00aeec)](https://github.com/wsz040826-sys/Bilibili_Videospace#安装)
@@ -43,7 +43,7 @@
 
 ## 性能数据
 
-> 测试环境：作者机器 Windows 11、Microsoft Edge 157.0.4341.42、B站 网页版；测试时未启用其他扩展和插件；采用浏览器整个进程的内存数据。
+> 测试环境：作者机器 Windows 11、Microsoft Edge 158.0.4370.61、B站 网页版；测试时未启用其他扩展和插件；采用浏览器整个进程的内存数据。
 
 | 场景 | 内存占用 |
 |---|---|
@@ -60,8 +60,8 @@
 |---|---|
 | 新标签页从开始加载 → 被扩展拦截并归并 | **约 0.3–0.5 秒**（页面尚未加载完就被关闭） |
 | 工作台内切换虚拟标签（点击 → 新视频内容生效） | **约 1–3 秒**（取决于网络与 B站 数据接口；全程不完整刷新页面） |
-| 体积 | 约 **150 KB**（不含README所用截图） |
-| 代码量 | 约 **2,940 行** JS（另有 316 行 HTML） |
+| 体积 | 约 **153 KB**（不含README所用截图） |
+| 代码量 | 约 **3,020 行** JS（另有 316 行 HTML） |
 
 ## 工作原理
 
@@ -183,6 +183,7 @@ assets/                icon 和 README 截图
 
 ## 更新记录
 
+- **1.4.3**：修复网页全屏下关闭当前标签后，只剩一个标签也显示「« 1」溢出提示的问题；修复重复关闭同一视频时「最近关闭」出现多条记录、以及宿主页内跳转到已在工作台中的视频时出现重复虚拟标签的问题（虚拟标签与「最近关闭」均按 BV 去重，关闭记录只保留最新一次）。
 - **1.4.2**：修复空白工作台「最近关闭」列表里标题过长时「恢复」被挤成竖排的问题（「恢复」不再参与收缩、始终单行并垂直居中）；更新 README 测试数据。
 - **1.4.1**：动态 / 首页 / 搜索页的 Ctrl+点击改回默认收进工作台（与 1.3.x 行为一致）；新增设置项，可改为保持浏览器原生标签页（默认关闭）。
 - **1.4.0**：新增「拖出成独立标签页」：按住工作台里的虚拟标签拖到浏览器标签栏，视频会单独开成一个 Edge 标签页（不再被收编），工作台里自动移除并切换；修复投币成功等 B站 全局提示（Vant `.van-message-box`）被顶部标签栏盖住的问题，提示会随页面整体下移。

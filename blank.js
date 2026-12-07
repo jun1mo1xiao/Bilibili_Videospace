@@ -29,6 +29,20 @@ const bvidOf = (s) => {
   return m ? m[0] : null;
 };
 
+// 同一个视频只显示最新一次关闭记录（旧状态里可能有重复项）。
+function uniqueClosed(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const seen = new Set();
+  const out = [];
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const it = arr[i];
+    if (!it || typeof it.bvid !== 'string' || !it.bvid || seen.has(it.bvid)) continue;
+    seen.add(it.bvid);
+    out.push(it);
+  }
+  return out.reverse();
+}
+
 function applyBarHeight() {
   document.documentElement.style.setProperty('--bar-h', '30px');
 }
@@ -83,7 +97,7 @@ async function render() {
   $('brand').style.display = brand ? '' : 'none';
   const box = $('recent');
   box.textContent = '';
-  const closed = Array.isArray(st.closed) ? st.closed : [];
+  const closed = uniqueClosed(st.closed);
   if (!closed.length) return;
   const h = document.createElement('div');
   h.className = 'hint';

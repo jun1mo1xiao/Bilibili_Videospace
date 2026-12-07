@@ -21,12 +21,42 @@ async function readSettings() {
   return got[SETTINGS_KEY] || {};
 }
 
+// 同一个 BV 只保留一条。tabs 保留最早出现的位置（顺序稳定），closed 保留最后一次关闭（“最近关闭”只记最新一次）。
+function uniqueByBvid(list, keepLast = false) {
+  const arr = Array.isArray(list) ? list : [];
+  const seen = new Set();
+  const out = [];
+  if (keepLast) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const it = arr[i];
+      if (!it || typeof it.bvid !== 'string' || !it.bvid || seen.has(it.bvid)) continue;
+      seen.add(it.bvid);
+      out.push(it);
+    }
+    return out.reverse();
+  }
+  for (const it of arr) {
+    if (!it || typeof it.bvid !== 'string' || !it.bvid || seen.has(it.bvid)) continue;
+    seen.add(it.bvid);
+    out.push(it);
+  }
+  return out;
+}
+
 async function readState() {
   const got = await chrome.storage.local.get(STATE_KEY);
   const s = got[STATE_KEY];
-  return s && Array.isArray(s.tabs) ? { closed: [], ...s } : { tabs: [], active: null, hostTabId: null, closed: [] };
+  const st = s && Array.isArray(s.tabs) ? { closed: [], ...s } : { tabs: [], active: null, hostTabId: null, closed: [] };
+  // 修复旧数据里的重复项：虚拟标签按 BV 去重；最近关闭保留最新的一条。
+  st.tabs = uniqueByBvid(st.tabs);
+  st.closed = uniqueByBvid(st.closed, true);
+  return st;
 }
 async function writeState(s) {
+  if (s && typeof s === 'object') {
+    s.tabs = uniqueByBvid(s.tabs);
+    s.closed = uniqueByBvid(s.closed, true);
+  }
   await chrome.storage.local.set({ [STATE_KEY]: s });
 }
 
@@ -172,8 +202,9 @@ function settingsOrDefault(s) {
 // “下次启动工作台时自动恢复上次未关闭的虚拟标签页”关闭时，工作台一旦关闭就应清空标签页。
 // 把虚拟标签移入“最近关闭”，之后仍可用 Alt+T 唤回。
 function discardWorkspaceTabs(state) {
-  state.closed = Array.isArray(state.closed) ? state.closed.slice(-30) : [];
+  state.closed = uniqueByBvid(state.closed, true).slice(-30);
   for (const t of state.tabs) state.closed.push({ bvid: t.bvid, title: t.title, cover: t.cover, up: t.up, upMid: t.upMid, index: 0 });
+  state.closed = uniqueByBvid(state.closed, true);
   state.tabs = [];
   state.active = null;
 }
@@ -410,15 +441,21 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 // 要么写了状态但进程先退出、storage 没落盘。这里在下次浏览器启动时按设置补做一次清理。
 chrome.runtime.onStartup.addListener(() => serial(async () => {
   const state = await readState();
-  let changed = false;
   // 上一个浏览器会话的标签页 id 在新会话里没有意义（还可能被别的标签复用）
-  if (state.hostTabId) { state.hostTabId = null; changed = true; }
+  if (state.hostTabId) state.hostTabId = null;
   const st = settingsOrDefault(await readSettings());
   if (st.autoRestoreTabs === false && state.tabs.length) {
     discardWorkspaceTabs(state);
-    changed = true;
   }
-  if (changed) await writeState(state);
+  // 顺带把旧数据里的重复虚拟标签/重复“最近关闭”写回存储（readState 已经去过重）。
+  await writeState(state);
+}));
+
+// 扩展更新/首次安装时也做一次状态归一化：旧版本可能留下重复记录，
+// 不一定刚好赶上浏览器重启。
+chrome.runtime.onInstalled.addListener(() => serial(async () => {
+  const state = await readState();
+  await writeState(state);
 }));
 
 async function openPopup(url, width, height) {
@@ -655,7 +692,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const idx = state.tabs.findIndex((t) => t.bvid === msg.bvid);
       if (idx < 0) return sendResponse({ ok: false, state });
       const [removed] = state.tabs.splice(idx, 1);
-      state.closed = Array.isArray(state.closed) ? state.closed.slice(-19) : [];
+      // 同一个视频重复关闭时只保留最新的一次：先删掉旧记录，再追加到末尾。
+      state.closed = uniqueByBvid(state.closed, true).filter((t) => t.bvid !== msg.bvid).slice(-19);
       state.closed.push({ ...removed, index: idx });
       let switchTo = null;
       if (state.active === msg.bvid) {
@@ -712,9 +750,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const info = await fetchVideoInfo(bvid);
         upsertTab(state, bvid, info);
       } else {
-        const idx = state.tabs.findIndex((t) => t.bvid === state.active);
-        if (idx >= 0) state.tabs[idx] = { bvid, title: bvid, cover: '' };
-        else state.tabs.push({ bvid, title: bvid, cover: '' });
+        // 宿主页内跳转到一个已经在虚拟标签里的视频时，不能再加一条：
+        // 把旧记录从原位置移走，用它的标题/封面替换当前激活标签，避免同一个视频出现两个。
+        const existing = state.tabs.find((t) => t.bvid === bvid);
+        const oldActive = state.active;
+        if (bvid !== oldActive) {
+          state.tabs = state.tabs.filter((t) => t.bvid !== bvid);
+          const entry = existing ? { ...existing } : { bvid, title: bvid, cover: '' };
+          const idx = state.tabs.findIndex((t) => t.bvid === oldActive);
+          if (idx >= 0) state.tabs[idx] = entry;
+          else state.tabs.push(entry);
+        }
       }
       state.active = bvid;
       await writeState(state);

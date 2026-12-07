@@ -623,6 +623,8 @@
     hostEl.style.display = '';
     ensureShift();
     try { shiftShadowTopBars(); } catch (e) {}
+    // 从网页全屏/图片查看器恢复时，之前隐藏期间算出的“还有几个”已经失效，重新量一次。
+    try { updateOverflowHints(); } catch (e) {}
   }
 
   function applyTabWidthStyle() {
@@ -660,7 +662,19 @@
     return t.up ? `${title} - ${t.up}` : title;
   }
 
+  // 旧版本的状态里可能残留同一个 BV 的多条记录；显示前按 BV 去重，保留最早的位置。
+  function dedupeStateTabs() {
+    if (!Array.isArray(state.tabs)) return;
+    const seen = new Set();
+    state.tabs = state.tabs.filter((t) => {
+      if (!t || typeof t.bvid !== 'string' || seen.has(t.bvid)) return false;
+      seen.add(t.bvid);
+      return true;
+    });
+  }
+
   function render() {
+    dedupeStateTabs();
     const brand = String(settings.brandText || '').trim();
     brandEl.textContent = brand;
     brandEl.style.display = brand ? '' : 'none';
@@ -742,6 +756,14 @@
   // 标签挤到窄于 62px 后不再压缩，改为横向滚动（Shift+滚轮是 Chromium 原生行为，
   // 这里只负责：把当前标签滚进视野、两端渐隐、提示两端各藏了几个）。
   function updateOverflowHints() {
+    const cL = shadow.getElementById('cntL');
+    const cR = shadow.getElementById('cntR');
+    // 标签栏整体隐藏（网页全屏 / 图片查看器）时所有 offset* 都是 0，
+    // 会把唯一的标签误算成“左边还有 1 个”。这里直接清掉提示，等重新显示后再算。
+    if (hostEl.style.display === 'none' || !tabsEl.clientWidth) {
+      for (const id of ['gradL', 'gradR', 'cntL', 'cntR']) shadow.getElementById(id).classList.remove('on');
+      return;
+    }
     const sl = tabsEl.scrollLeft;
     const max = Math.max(0, tabsEl.scrollWidth - tabsEl.clientWidth);
     let left = 0;
@@ -757,8 +779,6 @@
     }
     shadow.getElementById('gradL').classList.toggle('on', sl > 1);
     shadow.getElementById('gradR').classList.toggle('on', max - sl > 1);
-    const cL = shadow.getElementById('cntL');
-    const cR = shadow.getElementById('cntR');
     cL.classList.toggle('on', left > 0);
     cR.classList.toggle('on', right > 0);
     cL.textContent = `« ${left}`;
