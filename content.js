@@ -659,7 +659,7 @@
 
   // 标签显示名：有 UP 主时接在标题后面（“标题 - UP主”），没有就退回 BV 号
   function tabLabel(t) {
-    const title = t.title || t.bvid;
+    const title = t.partTitle ? `${videoTitle(t)} · ${t.partTitle}` : videoTitle(t);
     return t.up ? `${title} - ${t.up}` : title;
   }
 
@@ -697,7 +697,7 @@
       el.title = tabLabel(t);
       const name = document.createElement('span');
       name.className = 'title';
-      name.textContent = t.title || t.bvid;
+      name.textContent = videoTitle(t);
       const close = document.createElement('span');
       close.className = 'close';
       close.textContent = '×';
@@ -718,7 +718,7 @@
       el.addEventListener('dragstart', (ev) => {
         if (disabled) { ev.preventDefault(); return; }
         if (ev.target === close || (close.contains && close.contains(ev.target))) { ev.preventDefault(); return; }
-        const url = `https://www.bilibili.com/video/${t.bvid}/`;
+        const url = videoUrl(t.bvid, t.p);
         dragOutBvid = t.bvid;
         dragId++;
         try {
@@ -961,7 +961,7 @@
     list.classList.toggle('no-cover', settings.drawerCover === false);
     const items = state.tabs.filter((t) => {
       if (!q) return true;
-      return [t.title, t.up, t.bvid].join(' ').toLowerCase().includes(q);
+      return [tabLabel(t), t.bvid].join(' ').toLowerCase().includes(q);
     });
     if (!items.length) {
       const tip = document.createElement('div');
@@ -995,7 +995,7 @@
 
   async function ensureTabInfo() {
     // 旧标签可能只存了 BV 号：标题、封面、UP 主（upMid 用于关注分组）都在这里补齐
-    const missing = state.tabs.filter((t) => !t.up || !t.cover || !t.upMid).map((t) => t.bvid);
+    const missing = state.tabs.filter((t) => !t.up || !t.cover || !t.upMid || !t.partCount).map((t) => t.bvid);
     if (!missing.length) return;
     const resp = await sendBg({ type: 'ENSURE_INFO', bvids: missing });
     if (resp && resp.state && drawerOpen) {
@@ -1096,9 +1096,9 @@
   }
 
   // ---------- 切换 / 关闭 / 恢复 ----------
-  function postSwitch(bvid) {
-    if (mainReady) window.postMessage({ source: 'bili-ws-content', type: 'switch', bvid }, '*');
-    else pendingSwitch = bvid;
+  function postSwitch(bvid, p) {
+    if (mainReady) window.postMessage({ source: 'bili-ws-content', type: 'switch', bvid, p }, '*');
+    else pendingSwitch = { bvid, p };
   }
 
   function cancelSwitch() {
@@ -1107,15 +1107,15 @@
     if (mainReady) window.postMessage({ source: 'bili-ws-content', type: 'cancelSwitch' }, '*');
   }
 
-  async function switchTo(bvid) {
+  async function switchTo(bvid, p = state.tabs.find((t) => t.bvid === bvid)?.p || 1) {
     if (disabled || !bvid) return;
     const onPage = (location.pathname.match(VIDEO_RE) || [])[1];
     state.active = bvid;
     render();
     sendBg({ type: 'SET_ACTIVE', bvid });
-    if (bvid === onPage) return cancelSwitch();
-    expectedSwitch = { bvid, until: Date.now() + 15000 };
-    postSwitch(bvid);
+    if (bvid === onPage && p === (partFromUrl(location.href) || 1)) return cancelSwitch();
+    expectedSwitch = { bvid, p, until: Date.now() + 15000 };
+    postSwitch(bvid, p);
   }
 
   async function removeTab(bvid) {
@@ -1218,7 +1218,7 @@
     if (!bvid) return;
     if (modifierMatches(settings.newTabModifier, e)) {
       e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation();
-      try { chrome.runtime.sendMessage({ type: 'ADD_TAB', bvid, switchTo: false }).catch(() => {}); } catch (err) {}
+      sendBg({ type: 'ADD_TAB', bvid, p: partFromUrl(a.href), switchTo: false });
       dlog('new-tab modifier add tab', bvid);
       return;
     }
@@ -1253,12 +1253,12 @@
     if (d.type === 'ready') {
       mainReady = true;
       if (pendingSwitch) {
-        const b = pendingSwitch;
+        const { bvid, p } = pendingSwitch;
         pendingSwitch = null;
-        postSwitch(b);
+        postSwitch(bvid, p);
       }
-    } else if (d.type === 'urlchange' && d.bvid) {
-      onUrlChanged(d.bvid);
+    } else if (d.type === 'urlchange' && d.bvid && d.url === location.href) {
+      onUrlChanged(d.bvid, partFromUrl(d.url) || 1);
     } else if (d.type === 'switchResult') {
       lastSwitchResult = d;
       dlog('switch result', d);
@@ -1272,17 +1272,17 @@
   document.addEventListener('keyup', (e) => { if (!e.ctrlKey && !e.metaKey) ctrlHeld = false; }, true);
   document.addEventListener('mousedown', (e) => { ctrlHeld = !!(e.ctrlKey || e.metaKey); }, true);
 
-  async function onUrlChanged(bvid) {
+  async function onUrlChanged(bvid, p) {
     if (disabled) return;
-    const isExpected = expectedSwitch && expectedSwitch.bvid === bvid && Date.now() < expectedSwitch.until;
+    const isExpected = expectedSwitch && expectedSwitch.bvid === bvid && expectedSwitch.p === p && Date.now() < expectedSwitch.until;
+    expectedSwitch = null;
     if (isExpected) {
-      expectedSwitch = null;
       state.active = bvid;
       render();
       sendBg({ type: 'SET_ACTIVE', bvid });
       return;
     }
-    const resp = await sendBg({ type: 'USER_NAVIGATED', bvid, ctrlHeld });
+    const resp = await sendBg({ type: 'USER_NAVIGATED', bvid, p, ctrlHeld });
     if (resp && resp.state) { state = { closed: [], ...resp.state }; render(); }
     else { state.active = bvid; render(); }
     dlog('urlchange', bvid, 'ctrlHeld', ctrlHeld);
@@ -1303,7 +1303,7 @@
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg) return;
-    if (msg.type === 'SWITCH' && msg.bvid) switchTo(msg.bvid);
+    if (msg.type === 'SWITCH' && msg.bvid) switchTo(msg.bvid, msg.p);
     else if (msg.type === 'STEP_DOWN') stepDown();
     // 后台在“收编/找回宿主”之前会问一句：这个标签页现在真的是宿主吗？
     // 只有已经拿到 isHost=true 的页面才回答是，避免把刚加载、其实不是宿主的页面当成宿主。

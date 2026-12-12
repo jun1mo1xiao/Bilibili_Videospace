@@ -21,6 +21,7 @@
         "https://www.bilibili.com/video/*"
       ],
       "js": [
+        "video-part.js",
         "content.js"
       ],
       "run_at": "document_idle"
