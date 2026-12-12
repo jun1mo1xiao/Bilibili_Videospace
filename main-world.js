@@ -77,7 +77,11 @@
     return m ? m[1] : null;
   }
 
+  // 只允许最后一次选择操作播放器。旧请求即使失败也不能触发整页跳转。
+  let switchSeq = 0;
   async function switchTo(bvid) {
+    const seq = ++switchSeq;
+    const from = currentBvid();
     let info = null;
     try {
       info = await fetchInfo(bvid);
@@ -85,6 +89,7 @@
     } catch (e) {
       log('view API 请求失败', String(e));
     }
+    if (seq !== switchSeq || currentBvid() !== from) return null;
     const vm = findCardVM();
     log('switch:', bvid, 'card:', !!vm, 'info:', !!info);
     if (!vm || !info) {
@@ -132,8 +137,11 @@
     if (ev.source !== window) return;
     const d = ev.data;
     if (!d || d.source !== 'bili-ws-content') return;
-    if (d.type === 'switch' && d.bvid) {
+    if (d.type === 'cancelSwitch') {
+      switchSeq++;
+    } else if (d.type === 'switch' && d.bvid) {
       const res = await switchTo(d.bvid);
+      if (!res) return;
       window.postMessage({ source: 'bili-ws-main', type: 'switchResult', bvid: d.bvid, ...res }, '*');
     } else if (d.type === 'diagnose') {
       const vm = findCardVM();
