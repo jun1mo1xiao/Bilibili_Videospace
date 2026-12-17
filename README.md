@@ -4,7 +4,7 @@
 > 除了页面顶部多一条标签栏，其余界面和功能完全还是 B站 自己的。
 > 同时开启大量视频页时大幅度节省内存。
 
-[![Version](https://img.shields.io/badge/version-1.4.5-fb7299)](https://github.com/wsz040826-sys/Bilibili_Videospace)
+[![Version](https://img.shields.io/badge/version-1.4.6-fb7299)](https://github.com/wsz040826-sys/Bilibili_Videospace)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Manifest](https://img.shields.io/badge/Manifest-V3-brightgreen)](https://developer.chrome.com/docs/extensions/develop/migrate)
 [![Platform](https://img.shields.io/badge/Edge%20%7C%20Chromium-Windows%20%7C%20macOS%20%7C%20Linux-00aeec)](https://github.com/wsz040826-sys/Bilibili_Videospace#安装)
@@ -61,8 +61,8 @@
 |---|---|
 | 新标签页从开始加载 → 被扩展拦截并归并 | **约 0.3–0.5 秒**（页面尚未加载完就被关闭） |
 | 工作台内切换虚拟标签（点击 → 新视频内容生效） | **约 1–3 秒**（取决于网络与 B站 数据接口；全程不完整刷新页面） |
-| 体积 | 约 **160 KB**（不含README所用截图） |
-| 代码量 | 约 **3,150 行** JS（另有 317 行 HTML） |
+| 体积 | 约 **161 KB**（不含README所用截图） |
+| 代码量 | 约 **3,140 行** JS（另有 317 行 HTML） |
 
 ## 工作原理
 
