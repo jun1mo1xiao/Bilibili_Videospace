@@ -4,7 +4,7 @@
 > 除了页面顶部多一条标签栏，其余界面和功能完全还是 B站 自己的。
 > 同时开启大量视频页时大幅度节省内存。
 
-[![Version](https://img.shields.io/badge/version-1.4.3-fb7299)](https://github.com/wsz040826-sys/Bilibili_Videospace)
+[![Version](https://img.shields.io/badge/version-1.4.4-fb7299)](https://github.com/wsz040826-sys/Bilibili_Videospace)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Manifest](https://img.shields.io/badge/Manifest-V3-brightgreen)](https://developer.chrome.com/docs/extensions/develop/migrate)
 [![Platform](https://img.shields.io/badge/Edge%20%7C%20Chromium-Windows%20%7C%20macOS%20%7C%20Linux-00aeec)](https://github.com/wsz040826-sys/Bilibili_Videospace#安装)
@@ -60,8 +60,8 @@
 |---|---|
 | 新标签页从开始加载 → 被扩展拦截并归并 | **约 0.3–0.5 秒**（页面尚未加载完就被关闭） |
 | 工作台内切换虚拟标签（点击 → 新视频内容生效） | **约 1–3 秒**（取决于网络与 B站 数据接口；全程不完整刷新页面） |
-| 体积 | 约 **153 KB**（不含README所用截图） |
-| 代码量 | 约 **3,020 行** JS（另有 316 行 HTML） |
+| 体积 | 约 **155 KB**（不含README所用截图） |
+| 代码量 | 约 **3,090 行** JS（另有 316 行 HTML） |
 
 ## 工作原理
 
@@ -183,6 +183,7 @@ assets/                icon 和 README 截图
 
 ## 更新记录
 
+- **1.4.4**：修复工作台归并误关网页、独立标签被重新收编、已关闭标签被延迟资料请求重新加回、快速切换最终播放旧视频、取消拖动后残留原生标记、网络请求阻塞标签操作等问题；归并写入后来源页关闭或跳走时会撤销刚写入的虚拟标签，避免已关闭的视频重新出现。
 - **1.4.3**：修复网页全屏下关闭当前标签后，只剩一个标签也显示「« 1」溢出提示的问题；修复重复关闭同一视频时「最近关闭」出现多条记录、以及宿主页内跳转到已在工作台中的视频时出现重复虚拟标签的问题（虚拟标签与「最近关闭」均按 BV 去重，关闭记录只保留最新一次）。
 - **1.4.2**：修复空白工作台「最近关闭」列表里标题过长时「恢复」被挤成竖排的问题（「恢复」不再参与收缩、始终单行并垂直居中）；更新 README 测试数据。
 - **1.4.1**：动态 / 首页 / 搜索页的 Ctrl+点击改回默认收进工作台（与 1.3.x 行为一致）；新增设置项，可改为保持浏览器原生标签页（默认关闭）。
