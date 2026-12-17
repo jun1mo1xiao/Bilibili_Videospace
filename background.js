@@ -5,6 +5,8 @@
 // - 其它 Bilibili 视频标签页一旦出现，就把它的 BV 号记进虚拟标签列表，然后关掉原标签，并让宿主页切到该视频；
 // - 宿主页里的 content.js 负责画顶部标签栏，main-world.js 负责调用 Bilibili 页面自己的站内切换逻辑。
 
+importScripts('video-part.js');
+
 const STATE_KEY = 'biliWsState';
 const SETTINGS_KEY = 'biliWsSettings';
 const VIDEO_RE = /^https:\/\/www\.bilibili\.com\/video\/(BV[0-9A-Za-z]+)/;
@@ -75,6 +77,7 @@ async function fetchVideoInfo(bvid) {
         cover: j.data.pic,
         up: (j.data.owner && j.data.owner.name) || '',
         upMid: (j.data.owner && j.data.owner.mid) || 0,
+        parts: (j.data.pages || []).map((page) => page.part),
       };
       infoCache.set(bvid, info);
       infoFailUntil.delete(bvid);
@@ -90,13 +93,20 @@ function applyVideoInfo(t, info) {
   t.cover = info.cover || t.cover;
   t.up = info.up || t.up || '';
   t.upMid = info.upMid || t.upMid || 0;
+  // 完整目录只留在后台缓存，标签仅保存当前分集和总数。
+  t.partCount = info.parts.length;
+  t.partTitle = t.partCount > 1 ? info.parts[(t.p || 1) - 1] || '' : '';
 }
 
-function upsertTab(state, bvid) {
+function upsertTab(state, bvid, p) {
   let t = state.tabs.find((x) => x.bvid === bvid);
   if (!t) {
-    t = { bvid, title: bvid, cover: '', up: '', upMid: 0 };
+    t = { bvid, title: bvid, cover: '', up: '', upMid: 0, p: 1 };
     state.tabs.push(t);
+  }
+  if (p && t.p !== p) {
+    t.p = p;
+    t.partTitle = '';
   }
   const info = infoCache.get(bvid);
   if (info) applyVideoInfo(t, info);
@@ -259,7 +269,7 @@ function settingsOrDefault(s) {
 // 把虚拟标签移入“最近关闭”，之后仍可用 Alt+T 唤回。
 function discardWorkspaceTabs(state) {
   state.closed = uniqueByBvid(state.closed, true).slice(-30);
-  for (const t of state.tabs) state.closed.push({ bvid: t.bvid, title: t.title, cover: t.cover, up: t.up, upMid: t.upMid, index: 0 });
+  for (const t of state.tabs) state.closed.push({ ...t, index: 0 });
   state.closed = uniqueByBvid(state.closed, true);
   state.tabs = [];
   state.active = null;
@@ -290,9 +300,9 @@ async function showFirstTabOnBlankHost() {
   const state = await readState();
   const host = await getHostTab(state);
   if (!host || hostIsVideoPage(host)) return;
-  const bvid = state.active || (state.tabs[0] && state.tabs[0].bvid);
-  if (!bvid) return;
-  try { await chrome.tabs.update(host.id, { url: `https://www.bilibili.com/video/${bvid}/` }); } catch (e) {}
+  const tab = state.tabs.find((t) => t.bvid === state.active) || state.tabs[0];
+  if (!tab) return;
+  try { await chrome.tabs.update(host.id, { url: videoUrl(tab.bvid, tab.p) }); } catch (e) {}
 }
 
 async function getTab(tabId) {
@@ -318,10 +328,11 @@ async function getHostTab(state) {
 }
 
 // 归并期间用户可以导航任一标签。写入工作台后、关闭来源页前，重新核对两个标签。
-async function closeMergedTab(hostId, tabId, bvid) {
+async function closeMergedTab(hostId, tabId, bvid, p) {
   if (tabId === hostId || nativeTabIds.has(tabId)) return false;
   const [host, tab] = await Promise.all([getTab(hostId), getTab(tabId)]);
   if (!isUsableHost(host) || !tab || bvidFromUrl(tab.pendingUrl || tab.url) !== bvid) return false;
+  if ((partFromUrl(tab.pendingUrl || tab.url) || 1) !== (p || 1)) return false;
   try {
     await chrome.tabs.remove(tabId);
     markHandled(tabId);
@@ -365,6 +376,7 @@ async function findExistingHost(windowId, exceptTabId) {
 
 async function switchHostTo(bvid, activate = true) {
   const state = await readState();
+  const p = state.tabs.find((t) => t.bvid === bvid)?.p || 1;
   const host = await getHostTab(state);
   if (!host) return false;
   if (activate) {
@@ -378,12 +390,12 @@ async function switchHostTo(bvid, activate = true) {
     // getHostTab 已经校验过：不是视频页就只可能是空白工作台。
     // 其它页面绝不能被当成宿主导航走（用户可能正在那个标签页里做别的事）。
     if (!isBlankHost(await getTab(host.id))) return false;
-    try { await chrome.tabs.update(host.id, { url: `https://www.bilibili.com/video/${bvid}/` }); } catch (e) {}
+    try { await chrome.tabs.update(host.id, { url: videoUrl(bvid, p) }); } catch (e) {}
     return true;
   }
   for (let i = 0; i < 20; i++) {
     try {
-      await chrome.tabs.sendMessage(host.id, { type: 'SWITCH', bvid });
+      await chrome.tabs.sendMessage(host.id, { type: 'SWITCH', bvid, p });
       return true;
     } catch (e) {
       await sleep(250);
@@ -392,7 +404,8 @@ async function switchHostTo(bvid, activate = true) {
   // 重试期间宿主可能已经导航离开，不能用旧地址覆盖用户刚打开的页面。
   const current = await getTab(host.id);
   if (!current || bvidFromUrl(current.pendingUrl || current.url) !== bvidFromUrl(host.pendingUrl || host.url)) return false;
-  try { await chrome.tabs.update(host.id, { url: `https://www.bilibili.com/video/${bvid}/` }); } catch (e) {}
+  if (partFromUrl(current.pendingUrl || current.url) !== partFromUrl(host.pendingUrl || host.url)) return false;
+  try { await chrome.tabs.update(host.id, { url: videoUrl(bvid, p) }); } catch (e) {}
   return false;
 }
 
@@ -417,18 +430,19 @@ async function absorbExistingTabs() {
     if (await pingIsHost(t.id)) continue;
     const bvid = bvidFromUrl(t.pendingUrl || t.url);
     if (!bvid) continue;
+    const p = partFromUrl(t.pendingUrl || t.url);
     if (!previousByBvid.has(bvid)) {
       const prev = state.tabs.find((x) => x.bvid === bvid);
       previousByBvid.set(bvid, prev ? { ...prev } : null);
     }
-    upsertTab(state, bvid);
-    merged.push({ tabId: t.id, bvid });
+    upsertTab(state, bvid, state.active === bvid ? undefined : p);
+    merged.push({ tabId: t.id, bvid, p });
   }
   if (!merged.length) return;
   await writeState(state);
   const failed = new Set();
-  for (const { tabId, bvid } of merged) {
-    if (!await closeMergedTab(host.id, tabId, bvid)) failed.add(bvid);
+  for (const { tabId, bvid, p } of merged) {
+    if (!await closeMergedTab(host.id, tabId, bvid, p)) failed.add(bvid);
   }
   if (failed.size) {
     // 关闭前来源页已关闭/跳走，撤销刚才写入的虚拟标签，避免“已关闭的视频又出现”。
@@ -484,16 +498,20 @@ async function absorbNewVideo(tab, bvid, deadline) {
   const host = registered || await findExistingHost(tab.windowId, tab.id);
   state.hostTabId = host ? host.id : tab.id;
   const previousActive = state.active;
-  const wasOpen = state.tabs.some((t) => t.bvid === bvid);
-  upsertTab(state, bvid);
+  const index = state.tabs.findIndex((t) => t.bvid === bvid);
+  const previous = index >= 0 ? { ...state.tabs[index] } : null;
+  const p = partFromUrl(current.pendingUrl || current.url);
   const st = settingsOrDefault(await readSettings());
   // 宿主还停在空白工作台时没有“当前视频”可保持：无论 absorbSwitch 选什么，都必须让它切到这个视频。
   const shouldSwitch = !hostIsVideoPage(host) || st.absorbSwitch !== 'first';
+  // 保持当前视频时，后台打开同 BV 的其他分集不能覆盖正在播放的集数。
+  upsertTab(state, bvid, shouldSwitch || previousActive !== bvid ? p : undefined);
   if (shouldSwitch) state.active = bvid;
   await writeState(state);
-  if (host && !await closeMergedTab(host.id, tab.id, bvid)) {
+  if (host && !await closeMergedTab(host.id, tab.id, bvid, p)) {
     // 保存期间来源页或宿主已离开，撤销本次归并，保留原来的选中项。
-    if (!wasOpen) state.tabs = state.tabs.filter((t) => t.bvid !== bvid);
+    if (previous) state.tabs[index] = previous;
+    else state.tabs = state.tabs.filter((t) => t.bvid !== bvid);
     state.active = previousActive;
     await writeState(state);
     return;
@@ -573,9 +591,10 @@ chrome.action.onClicked.addListener(() => serial(async () => {
     await absorbExistingTabs();
     return;
   }
-  const url = state.active ? `https://www.bilibili.com/video/${state.active}/` : chrome.runtime.getURL('blank.html');
+  const active = state.tabs.find((t) => t.bvid === state.active);
+  const url = active ? videoUrl(active.bvid, active.p) : BLANK_URL;
   const tab = await chrome.tabs.create({ url, active: true });
-  if (!state.active) {
+  if (!active) {
     state.hostTabId = tab.id;
     await writeState(state);
   }
@@ -608,10 +627,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const closed = Array.isArray(state.closed) ? state.closed : [];
       const idx = closed.findIndex((t) => t.bvid === msg.bvid);
       if (idx < 0) return sendResponse({ ok: false, state });
-      const item = closed.splice(idx, 1)[0];
+      const { index, ...item } = closed.splice(idx, 1)[0];
       if (!state.tabs.some((t) => t.bvid === item.bvid)) {
-        const at = Math.min(Number.isFinite(item.index) ? item.index : state.tabs.length, state.tabs.length);
-        state.tabs.splice(at, 0, { bvid: item.bvid, title: item.title || item.bvid, cover: item.cover || '', up: item.up || '', upMid: item.upMid || 0 });
+        const at = Math.min(Number.isFinite(index) ? index : state.tabs.length, state.tabs.length);
+        state.tabs.splice(at, 0, item);
       }
       state.active = item.bvid;
       await writeState(state);
@@ -659,7 +678,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'ADD_TAB' && typeof msg.bvid === 'string') {
     serial(async () => {
       const state = await readState();
-      upsertTab(state, msg.bvid);
+      upsertTab(state, msg.bvid, msg.switchTo || msg.bvid !== state.active ? msg.p : undefined);
       if (msg.switchTo) state.active = msg.bvid;
       await writeState(state);
       requestVideoInfo(msg.bvid);
@@ -688,9 +707,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       // 在确认宿主时一次性登记当前视频。后续的标题更新无权新建或切换标签。
+      const p = partFromUrl(selfTab.pendingUrl || selfTab.url) || 1;
       if (state.hostTabId === tabId) {
-        if (state.active !== bvid || !state.tabs.some((t) => t.bvid === bvid)) {
-          upsertTab(state, bvid);
+        if (state.active !== bvid || !state.tabs.some((t) => t.bvid === bvid && t.p === p)) {
+          upsertTab(state, bvid, p);
           state.active = bvid;
           await writeState(state);
           requestVideoInfo(bvid);
@@ -713,7 +733,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 没有宿主，或当前标签是激活标签：让它当宿主，旧宿主让位。
       if (!other || selfTab.active) {
         state.hostTabId = tabId;
-        upsertTab(state, bvid);
+        upsertTab(state, bvid, p);
         state.active = bvid;
         await writeState(state);
         requestVideoInfo(bvid);
@@ -732,11 +752,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 非激活的重复 Bilibili 页面：并入工作台后关闭
       const previous = state.tabs.find((x) => x.bvid === bvid);
       const prev = previous ? { ...previous } : null;
-      upsertTab(state, bvid);
+      upsertTab(state, bvid, state.active === bvid ? undefined : p);
       await writeState(state);
       requestVideoInfo(bvid);
       sendResponse({ isHost: false, state });
-      if (!await closeMergedTab(other.id, tabId, bvid)) {
+      if (!await closeMergedTab(other.id, tabId, bvid, p)) {
         // 写入后来源页已关闭/跳走，撤销本次归并，避免已关闭的视频重新出现。
         if (prev) {
           const idx = state.tabs.findIndex((x) => x.bvid === bvid);
@@ -817,18 +837,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!closed.length) return sendResponse({ ok: false, state });
       if (!state.tabs.length) {
         // 空工作台：把“最近关闭”的全部恢复
-        for (const item of closed.splice(0)) {
-          if (!state.tabs.some((t) => t.bvid === item.bvid)) state.tabs.push({ bvid: item.bvid, title: item.title || item.bvid, cover: item.cover || '', up: item.up || '', upMid: item.upMid || 0 });
+        for (const { index, ...item } of closed.splice(0)) {
+          if (!state.tabs.some((t) => t.bvid === item.bvid)) state.tabs.push(item);
         }
         const last = state.tabs[state.tabs.length - 1];
         state.active = last ? last.bvid : null;
         await writeState(state);
         return sendResponse({ ok: true, state, bvid: state.active });
       }
-      const item = closed.pop();
-      const tab = { bvid: item.bvid, title: item.title || item.bvid, cover: item.cover || '', up: item.up || '', upMid: item.upMid || 0 };
+      const { index, ...tab } = closed.pop();
       if (!state.tabs.some((t) => t.bvid === tab.bvid)) {
-        const at = Math.min(Number.isFinite(item.index) ? item.index : state.tabs.length, state.tabs.length);
+        const at = Math.min(Number.isFinite(index) ? index : state.tabs.length, state.tabs.length);
         state.tabs.splice(at, 0, tab);
       }
       state.active = tab.bvid;
@@ -842,21 +861,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const state = await readState();
       if (!sender.tab || state.hostTabId !== sender.tab.id) return sendResponse({ ok: false });
       const bvid = msg.bvid;
-      if (msg.ctrlHeld) {
-        upsertTab(state, bvid);
-      } else {
+      if (!msg.ctrlHeld) {
         // 宿主页内跳转到一个已经在虚拟标签里的视频时，不能再加一条：
         // 把旧记录从原位置移走，用它的标题/封面替换当前激活标签，避免同一个视频出现两个。
         const existing = state.tabs.find((t) => t.bvid === bvid);
         const oldActive = state.active;
         if (bvid !== oldActive) {
           state.tabs = state.tabs.filter((t) => t.bvid !== bvid);
-          const entry = existing || { bvid, title: bvid, cover: '', ...infoCache.get(bvid) };
+          const entry = existing || { bvid, title: bvid, cover: '' };
           const idx = state.tabs.findIndex((t) => t.bvid === oldActive);
           if (idx >= 0) state.tabs[idx] = entry;
           else state.tabs.push(entry);
         }
       }
+      upsertTab(state, bvid, msg.p || 1);
       state.active = bvid;
       await writeState(state);
       requestVideoInfo(bvid);

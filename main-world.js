@@ -3,7 +3,7 @@
 // 作用：借用 Bilibili 视频页自己的“站内切换”逻辑。
 // 视频页的推荐卡组件（VideoPageCard）有一个 pathTo() 方法，内部会触发 $emit('RELOAD_VIDEO', {...})，
 // 视频页监听到这个事件后会用 SPA 的方式换视频（播放器/评论/推荐/标题全部更新，页面不刷新）。
-// 我们把这个组件实例的 item 改成目标视频的数据，再调用 pathTo()，就能让页面切到任意视频。
+// pathTo() 固定从 P1 播放；多 P 视频走页面自身的 switchVideo，传入目标集数和对应 cid。
 (() => {
   if (window.__BILI_WS_MAIN__) return;
   window.__BILI_WS_MAIN__ = true;
@@ -77,11 +77,25 @@
     return m ? m[1] : null;
   }
 
+  function currentPart() {
+    return Number(new URLSearchParams(location.search).get('p')) || 1;
+  }
+
+  function findVideoPage() {
+    const el = document.querySelector('#viewbox_report, #playerWrap, .video-page-card-small');
+    for (let vm = el && el.__vue__; vm; vm = vm.$parent) {
+      if (typeof vm.switchVideo === 'function') return vm;
+    }
+    return null;
+  }
+
   // 只允许最后一次选择操作播放器。旧请求即使失败也不能触发整页跳转。
   let switchSeq = 0;
-  async function switchTo(bvid) {
+  async function switchTo(bvid, p = 1) {
     const seq = ++switchSeq;
     const from = currentBvid();
+    const fromPart = currentPart();
+    const url = `https://www.bilibili.com/video/${bvid}/` + (p > 1 ? `?p=${p}` : '');
     let info = null;
     try {
       info = await fetchInfo(bvid);
@@ -89,11 +103,26 @@
     } catch (e) {
       log('view API 请求失败', String(e));
     }
-    if (seq !== switchSeq || currentBvid() !== from) return null;
+    if (seq !== switchSeq || currentBvid() !== from || currentPart() !== fromPart) return null;
+    if (p > 1 || info?.pages?.length > 1) {
+      const page = info?.pages?.[p - 1];
+      const vm = findVideoPage();
+      if (vm && page?.cid) {
+        try {
+          vm.switchVideo({ bvid: info.bvid, aid: info.aid, cid: page.cid, p });
+          return { ok: true, mode: 'spa', p };
+        } catch (e) {
+          log('分 P 切换失败', String(e));
+        }
+      }
+      // 推荐卡片会把集数重置为 1，缺少选集组件时直接打开目标分集。
+      location.href = url;
+      return { ok: false, mode: 'reload', p };
+    }
     const vm = findCardVM();
     log('switch:', bvid, 'card:', !!vm, 'info:', !!info);
     if (!vm || !info) {
-      if (currentBvid() !== bvid) location.href = `https://www.bilibili.com/video/${bvid}/`;
+      if (from !== bvid || fromPart !== p) location.href = url;
       return { ok: false, mode: 'reload', hasCard: !!vm, hasInfo: !!info };
     }
     vm.item = Object.assign({}, vm.item, {
@@ -107,7 +136,7 @@
       return { ok: true, mode: 'spa' };
     } catch (e) {
       log('pathTo 调用失败', String(e));
-      location.href = `https://www.bilibili.com/video/${bvid}/`;
+      location.href = url;
       return { ok: false, mode: 'reload', err: String(e) };
     }
   }
@@ -140,7 +169,7 @@
     if (d.type === 'cancelSwitch') {
       switchSeq++;
     } else if (d.type === 'switch' && d.bvid) {
-      const res = await switchTo(d.bvid);
+      const res = await switchTo(d.bvid, d.p);
       if (!res) return;
       window.postMessage({ source: 'bili-ws-main', type: 'switchResult', bvid: d.bvid, ...res }, '*');
     } else if (d.type === 'diagnose') {

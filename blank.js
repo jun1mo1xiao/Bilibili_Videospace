@@ -108,7 +108,7 @@ async function render() {
     row.className = 'item';
     const t = document.createElement('span');
     t.className = 't';
-    t.textContent = item.title || item.bvid;
+    t.textContent = videoTitle(item);
     const b = document.createElement('span');
     b.className = 'r';
     b.textContent = '恢复';
@@ -116,20 +116,17 @@ async function render() {
     row.appendChild(b);
     row.addEventListener('click', async () => {
       const resp = await chrome.runtime.sendMessage({ type: 'RESTORE_BVID', bvid: item.bvid }).catch(() => null);
-      if (resp && resp.ok) location.href = `https://www.bilibili.com/video/${item.bvid}/`;
+      if (resp && resp.ok) location.href = videoUrl(item.bvid, item.p);
     });
     box.appendChild(row);
   });
 }
 
-function goVideo(bvid) {
-  location.href = `https://www.bilibili.com/video/${bvid}/`;
-}
-
 function openInput() {
-  const bvid = bvidOf($('input').value);
+  const input = $('input').value.trim();
+  const bvid = bvidOf(input);
   if (!bvid) return;
-  goVideo(bvid);
+  location.href = videoUrl(bvid, partFromUrl(input));
 }
 
 // ---------- 设置弹窗（与内容脚本里的弹窗一致） ----------
