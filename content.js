@@ -43,6 +43,7 @@
   let disabled = false; // 本标签页不是宿主（原生标签页）时，关闭所有工作台逻辑
   let confirmedHost = false; // 后台确认过“本标签页就是工作台宿主”（PING 用）
   let dragOutBvid = null; // 正在从标签栏往外拖的虚拟标签（HTML5 拖拽）
+  let dragId = 0;
 
   const log = (...args) => console.log('[Bilibili工作台]', ...args);
   const extVersion = () => {
@@ -719,6 +720,7 @@
         if (ev.target === close || (close.contains && close.contains(ev.target))) { ev.preventDefault(); return; }
         const url = `https://www.bilibili.com/video/${t.bvid}/`;
         dragOutBvid = t.bvid;
+        dragId++;
         try {
           ev.dataTransfer.effectAllowed = 'copyLink';
           ev.dataTransfer.setData('text/uri-list', url);
@@ -726,23 +728,21 @@
           ev.dataTransfer.setDragImage(el, 20, 16);
         } catch (e) { /* 某些环境不支持自定义拖动图 */ }
         el.classList.add('dragging');
-        try { chrome.runtime.sendMessage({ type: 'DRAG_OUT_ARM', bvid: t.bvid }).catch(() => {}); } catch (e) {}
+        sendBg({ type: 'DRAG_OUT_ARM', bvid: t.bvid, dragId });
         dlog('drag out start', t.bvid);
       });
-      el.addEventListener('dragend', () => {
+      el.addEventListener('dragend', (ev) => {
         el.classList.remove('dragging');
         const bvid = dragOutBvid;
         dragOutBvid = null;
         if (!bvid) return;
-        // 拖回页面里（没有新标签页产生）时后台会返回 ok:false，此时保持原样。
-        try {
-          chrome.runtime.sendMessage({ type: 'DRAG_OUT_END', bvid }).then((resp) => {
-            if (resp && resp.ok) {
-              dlog('drag out done', bvid);
-              removeTab(bvid);
-            }
-          }).catch(() => {});
-        } catch (e) {}
+        const cancelled = ev.dataTransfer?.dropEffect === 'none';
+        sendBg({ type: 'DRAG_OUT_END', bvid, dragId, cancelled }).then((resp) => {
+          if (resp && resp.ok) {
+            dlog('drag out done', bvid);
+            removeTab(bvid);
+          }
+        });
       });
       tabsEl.appendChild(el);
     }
@@ -1101,18 +1101,25 @@
     else pendingSwitch = bvid;
   }
 
+  function cancelSwitch() {
+    pendingSwitch = null;
+    expectedSwitch = null;
+    if (mainReady) window.postMessage({ source: 'bili-ws-content', type: 'cancelSwitch' }, '*');
+  }
+
   async function switchTo(bvid) {
-    if (!bvid) return;
+    if (disabled || !bvid) return;
     const onPage = (location.pathname.match(VIDEO_RE) || [])[1];
     state.active = bvid;
     render();
     sendBg({ type: 'SET_ACTIVE', bvid });
-    if (bvid === onPage) return;
+    if (bvid === onPage) return cancelSwitch();
     expectedSwitch = { bvid, until: Date.now() + 15000 };
     postSwitch(bvid);
   }
 
   async function removeTab(bvid) {
+    if (bvid === state.active) cancelSwitch();
     const resp = await sendBg({ type: 'CLOSE_TAB', bvid });
     if (resp && resp.state) { state = { closed: [], ...resp.state }; render(); }
     if (resp && resp.switchTo) switchTo(resp.switchTo);
@@ -1260,15 +1267,6 @@
     }
   });
 
-  let titleTimer = null;
-  function refreshTitle(bvid) {
-    // 只让后台通过 Bilibili 接口取标题，避免页面切换瞬间读到上一个视频的标题
-    clearTimeout(titleTimer);
-    titleTimer = setTimeout(() => {
-      try { chrome.runtime.sendMessage({ type: 'REGISTER_VIDEO', bvid }).catch(() => {}); } catch (e) {}
-    }, 300);
-  }
-
   let ctrlHeld = false;
   document.addEventListener('keydown', (e) => { if (e.ctrlKey || e.metaKey) ctrlHeld = true; }, true);
   document.addEventListener('keyup', (e) => { if (!e.ctrlKey && !e.metaKey) ctrlHeld = false; }, true);
@@ -1282,18 +1280,17 @@
       state.active = bvid;
       render();
       sendBg({ type: 'SET_ACTIVE', bvid });
-      refreshTitle(bvid);
       return;
     }
     const resp = await sendBg({ type: 'USER_NAVIGATED', bvid, ctrlHeld });
     if (resp && resp.state) { state = { closed: [], ...resp.state }; render(); }
     else { state.active = bvid; render(); }
-    refreshTitle(bvid);
     dlog('urlchange', bvid, 'ctrlHeld', ctrlHeld);
   }
 
   function stepDown() {
     if (disabled) return;
+    cancelSwitch();
     disabled = true;
     confirmedHost = false;
     hostEl.remove();
@@ -1618,10 +1615,6 @@
       if (resp && resp.state) { state = { closed: [], ...resp.state }; render(); }
     } catch (e) { /* 后台暂时不可用，仍然显示标签栏 */ }
 
-    const m = location.pathname.match(VIDEO_RE);
-    if (m) {
-      chrome.runtime.sendMessage({ type: 'REGISTER_VIDEO', bvid: m[1] }).catch(() => {});
-    }
     setTimeout(() => { try { shiftShadowTopBars(); } catch (e) {} }, 1500);
     setTimeout(() => { try { shiftShadowTopBars(); } catch (e) {} }, 5000);
     dlog('content ready', { version: extVersion(), url: location.href });
