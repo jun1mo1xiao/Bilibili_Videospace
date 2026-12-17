@@ -420,8 +420,7 @@ async function absorbExistingTabs() {
   } catch (e) {
     return;
   }
-  const merged = [];
-  const previousByBvid = new Map();
+  const candidates = [];
   for (const t of others) {
     if (t.id === host.id) continue;
     if (nativeTabIds.has(t.id)) continue;
@@ -431,33 +430,24 @@ async function absorbExistingTabs() {
     const bvid = bvidFromUrl(t.pendingUrl || t.url);
     if (!bvid) continue;
     const p = partFromUrl(t.pendingUrl || t.url);
-    if (!previousByBvid.has(bvid)) {
-      const prev = state.tabs.find((x) => x.bvid === bvid);
-      previousByBvid.set(bvid, prev ? { ...prev } : null);
-    }
-    upsertTab(state, bvid, state.active === bvid ? undefined : p);
-    merged.push({ tabId: t.id, bvid, p });
+    candidates.push({ tabId: t.id, bvid, p });
   }
-  if (!merged.length) return;
+  if (!candidates.length) return;
+  const previousTabs = state.tabs.map((t) => ({ ...t }));
+  const addTab = ({ bvid, p }) => upsertTab(state, bvid, state.active === bvid ? undefined : p);
+  candidates.forEach(addTab);
   await writeState(state);
-  const failed = new Set();
-  for (const { tabId, bvid, p } of merged) {
-    if (!await closeMergedTab(host.id, tabId, bvid, p)) failed.add(bvid);
+  const merged = [];
+  for (const t of candidates) {
+    if (await closeMergedTab(host.id, t.tabId, t.bvid, t.p)) merged.push(t);
   }
-  if (failed.size) {
-    // 关闭前来源页已关闭/跳走，撤销刚才写入的虚拟标签，避免“已关闭的视频又出现”。
-    for (const bvid of failed) {
-      const prev = previousByBvid.get(bvid);
-      if (prev) {
-        const idx = state.tabs.findIndex((x) => x.bvid === bvid);
-        if (idx >= 0) state.tabs[idx] = prev;
-        else state.tabs.push(prev);
-      } else {
-        state.tabs = state.tabs.filter((x) => x.bvid !== bvid);
-      }
-    }
+  if (merged.length !== candidates.length) {
+    // 同一 BV 可能有多个来源页。只按原顺序重放成功项，避免一页跳走连带撤销其它分集。
+    state.tabs = previousTabs;
+    merged.forEach(addTab);
     await writeState(state);
   }
+  if (!merged.length) return;
   await showFirstTabOnBlankHost();
   fillVideoInfo(merged.map((t) => t.bvid)).catch(() => {});
 }
