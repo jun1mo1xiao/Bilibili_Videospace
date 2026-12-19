@@ -6,6 +6,7 @@
 // - 宿主页里的 content.js 负责画顶部标签栏，main-world.js 负责调用 Bilibili 页面自己的站内切换逻辑。
 
 importScripts('video-part.js');
+importScripts('tab-order.js');
 
 const STATE_KEY = 'biliWsState';
 const SETTINGS_KEY = 'biliWsSettings';
@@ -52,12 +53,14 @@ async function readState() {
   // 修复旧数据里的重复项：虚拟标签按 BV 去重；最近关闭保留最新的一条。
   st.tabs = uniqueByBvid(st.tabs);
   st.closed = uniqueByBvid(st.closed, true);
+  initTabOrder(st);
   return st;
 }
 async function writeState(s) {
   if (s && typeof s === 'object') {
     s.tabs = uniqueByBvid(s.tabs);
     s.closed = uniqueByBvid(s.closed, true);
+    updateTabOrder(s);
   }
   await chrome.storage.local.set({ [STATE_KEY]: s });
 }
@@ -111,6 +114,20 @@ function upsertTab(state, bvid, p) {
   const info = infoCache.get(bvid);
   if (info) applyVideoInfo(t, info);
   return t;
+}
+
+// 恢复等同新开。沿用分集与资料，不沿用旧的打开时间、组内位置或无排序缓存。
+function reopenTab(state, { index, tabOrder, openedAt, ...item }) {
+  if (!state.tabs.some(t => t.bvid === item.bvid)) {
+    state.tabs.push(item);
+    // 资料返回前就关闭的标签，恢复时也要能归入对应的组。
+    if (!item.upMid) {
+      const info = infoCache.get(item.bvid);
+      if (info) applyVideoInfo(item, info);
+      else requestVideoInfo(item.bvid);
+    }
+  }
+  state.active = item.bvid;
 }
 
 // 网络请求不占用状态队列。写回时只补仍在列表中的视频，不新增标签或改变选中项。
@@ -269,7 +286,7 @@ function settingsOrDefault(s) {
 // 把虚拟标签移入“最近关闭”，之后仍可用 Alt+T 唤回。
 function discardWorkspaceTabs(state) {
   state.closed = uniqueByBvid(state.closed, true).slice(-30);
-  for (const t of state.tabs) state.closed.push({ ...t, index: 0 });
+  state.closed.push(...state.tabs);
   state.closed = uniqueByBvid(state.closed, true);
   state.tabs = [];
   state.active = null;
@@ -488,8 +505,8 @@ async function absorbNewVideo(tab, bvid, deadline) {
   const host = registered || await findExistingHost(tab.windowId, tab.id);
   state.hostTabId = host ? host.id : tab.id;
   const previousActive = state.active;
-  const index = state.tabs.findIndex((t) => t.bvid === bvid);
-  const previous = index >= 0 ? { ...state.tabs[index] } : null;
+  const existing = state.tabs.find(t => t.bvid === bvid);
+  const previous = existing && { ...existing };
   const p = partFromUrl(current.pendingUrl || current.url);
   const st = settingsOrDefault(await readSettings());
   // 宿主还停在空白工作台时没有“当前视频”可保持：无论 absorbSwitch 选什么，都必须让它切到这个视频。
@@ -500,7 +517,7 @@ async function absorbNewVideo(tab, bvid, deadline) {
   await writeState(state);
   if (host && !await closeMergedTab(host.id, tab.id, bvid, p)) {
     // 保存期间来源页或宿主已离开，撤销本次归并，保留原来的选中项。
-    if (previous) state.tabs[index] = previous;
+    if (previous) state.tabs[state.tabs.findIndex(t => t.bvid === bvid)] = previous;
     else state.tabs = state.tabs.filter((t) => t.bvid !== bvid);
     state.active = previousActive;
     await writeState(state);
@@ -617,12 +634,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const closed = Array.isArray(state.closed) ? state.closed : [];
       const idx = closed.findIndex((t) => t.bvid === msg.bvid);
       if (idx < 0) return sendResponse({ ok: false, state });
-      const { index, ...item } = closed.splice(idx, 1)[0];
-      if (!state.tabs.some((t) => t.bvid === item.bvid)) {
-        const at = Math.min(Number.isFinite(index) ? index : state.tabs.length, state.tabs.length);
-        state.tabs.splice(at, 0, item);
-      }
-      state.active = item.bvid;
+      const [item] = closed.splice(idx, 1);
+      reopenTab(state, item);
       await writeState(state);
       sendResponse({ ok: true, state, bvid: item.bvid });
     });
@@ -783,6 +796,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     chrome.storage.local.set({ biliWsDiag: msg.info }).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
   }
+  if (msg.type === 'SORT_TABS') {
+    serial(async () => {
+      const state = await readState();
+      if (sender.tab?.id !== state.hostTabId || !applySortAction(state, msg)) return sendResponse({ ok: false });
+      await writeState(state);
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
   if (msg.type === 'SET_ACTIVE' && typeof msg.bvid === 'string') {
     serial(async () => {
       const state = await readState();
@@ -801,7 +823,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const [removed] = state.tabs.splice(idx, 1);
       // 同一个视频重复关闭时只保留最新的一次：先删掉旧记录，再追加到末尾。
       state.closed = uniqueByBvid(state.closed, true).filter((t) => t.bvid !== msg.bvid).slice(-19);
-      state.closed.push({ ...removed, index: idx });
+      state.closed.push(removed);
       let switchTo = null;
       if (state.active === msg.bvid) {
         const next = state.tabs[Math.min(idx, state.tabs.length - 1)];
@@ -827,22 +849,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!closed.length) return sendResponse({ ok: false, state });
       if (!state.tabs.length) {
         // 空工作台：把“最近关闭”的全部恢复
-        for (const { index, ...item } of closed.splice(0)) {
-          if (!state.tabs.some((t) => t.bvid === item.bvid)) state.tabs.push(item);
-        }
-        const last = state.tabs[state.tabs.length - 1];
-        state.active = last ? last.bvid : null;
-        await writeState(state);
-        return sendResponse({ ok: true, state, bvid: state.active });
+        for (const item of closed.splice(0)) reopenTab(state, item);
+      } else {
+        reopenTab(state, closed.pop());
       }
-      const { index, ...tab } = closed.pop();
-      if (!state.tabs.some((t) => t.bvid === tab.bvid)) {
-        const at = Math.min(Number.isFinite(index) ? index : state.tabs.length, state.tabs.length);
-        state.tabs.splice(at, 0, tab);
-      }
-      state.active = tab.bvid;
       await writeState(state);
-      sendResponse({ ok: true, state, bvid: tab.bvid });
+      sendResponse({ ok: true, state, bvid: state.active });
     });
     return true;
   }
@@ -891,7 +903,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const { cache, loggedIn } = await getFollowMembers(mids);
       const map = {};
       for (const m of mids) map[m] = (cache[m] && Array.isArray(cache[m].tags)) ? cache[m].tags : [];
-      sendResponse({ ok: true, tags: tags || [], map, loggedIn });
+      await serial(async () => {
+        const state = await readState();
+        if (state.sortMode !== 'follow' || state.hostTabId !== sender.tab?.id) return;
+        state.followIndex = { tags: tags || [], map, loggedIn };
+        await writeState(state);
+      });
+      sendResponse({ ok: true });
     })().catch(() => sendResponse({ ok: false, tags: [], map: {}, loggedIn: true }));
     return true;
   }

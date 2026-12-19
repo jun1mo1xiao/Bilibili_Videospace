@@ -42,7 +42,9 @@
   let lastSwitchResult = null;
   let disabled = false; // 本标签页不是宿主（原生标签页）时，关闭所有工作台逻辑
   let confirmedHost = false; // 后台确认过“本标签页就是工作台宿主”（PING 用）
-  let dragOutBvid = null; // 正在从标签栏往外拖的虚拟标签（HTML5 拖拽）
+  let sortDrag = null;
+  let pendingPress = null;
+  let renderAfterDrag = false;
   let dragId = 0;
 
   const log = (...args) => console.log('[Bilibili工作台]', ...args);
@@ -109,7 +111,22 @@
       }
       .tab:hover { background: var(--ws-tab-hover, #2c3036); }
       .tab.active { border-color: var(--ws-accent, #fb7299); background: var(--ws-tab-active-bg, #33232a); }
-      .tab.dragging { opacity: .45; }
+      .dragging { opacity: .45; }
+      .group-label { flex: none; display: inline-flex; align-items: center; gap: 4px; margin: 0 2px 0 4px;
+        font-size: 11px; color: var(--ws-muted, #9499a0); border-left: 2px solid var(--ws-accent, #fb7299); padding-left: 5px; }
+      .group-label span { max-width: 7em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .group-label small { font: inherit; font-variant-numeric: tabular-nums; }
+      .tab, .ditem, .dgroup { user-select: none; }
+      .tab.before { box-shadow: inset 3px 0 var(--ws-accent, #fb7299); }
+      .tab.after { box-shadow: inset -3px 0 var(--ws-accent, #fb7299); }
+      .drawer-list .before { box-shadow: inset 0 3px var(--ws-accent, #fb7299); }
+      .drawer-list .after { box-shadow: inset 0 -3px var(--ws-accent, #fb7299); }
+      .drawer-list.moving-groups .ditem { display: none; }
+      .drawer-list.moving-groups .dgroup { position: static; cursor: grabbing; }
+      .reset-order { align-self: flex-end; margin: 0 10px 6px; padding: 2px 4px; font: inherit; font-size: 11px;
+        cursor: pointer; color: var(--ws-accent, #fb7299); border: 0; background: transparent; }
+      .reset-order:hover { text-decoration: underline; }
+      .reset-order:disabled { cursor: default; opacity: .55; text-decoration: none; }
       .tab .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
       .tab .close { color: var(--ws-close, #7d838c); font-size: 14px; line-height: 1; padding: 0 1px; flex: 0 0 auto; }
       .tab .close:hover { color: var(--ws-accent, #fb7299); }
@@ -249,15 +266,17 @@
         </div>
         <div class="drawer-search"><input id="drawerSearch" type="text" placeholder="搜索标题 / UP 主 / BV 号" autocomplete="off"></div>
         <div class="drawer-modes" id="drawerModes">
-          <span class="dmode on" data-mode="time">打开时间</span>
+          <span class="dmode" data-mode="time">打开时间</span>
           <span class="dmode" data-mode="follow">关注分组</span>
           <span class="dmode" data-mode="up">UP 主</span>
         </div>
+        <button type="button" id="resetOrder" class="reset-order" hidden>恢复默认组序</button>
         <div class="drawer-list" id="drawerList"></div>
         <div class="drawer-resize" id="drawerResize" title="拖动调整宽度"></div>
       </aside>
     </div>`;
   const tabsEl = shadow.getElementById('tabs');
+  const drawerList = shadow.getElementById('drawerList');
   const brandEl = shadow.getElementById('brand');
 
   // ---------- 页面顶部空间（把 Bilibili 页面下移） ----------
@@ -675,7 +694,9 @@
   }
 
   function render() {
+    if (sortDrag) { renderAfterDrag = true; return; }
     dedupeStateTabs();
+    if (confirmedHost && state.sortMode === 'follow') loadFollowIndex();
     const brand = String(settings.brandText || '').trim();
     brandEl.textContent = brand;
     brandEl.style.display = brand ? '' : 'none';
@@ -691,8 +712,25 @@
       if (drawerOpen) renderDrawer();
       return;
     }
+    const headings = new Map();
+    if (groupedMode(state.sortMode)) {
+      for (const g of tabGroups(state)) headings.set(g.tabs[0].bvid, g);
+    }
     for (const t of state.tabs) {
+      const g = headings.get(t.bvid);
+      if (g) {
+        const label = document.createElement('span');
+        label.className = 'group-label';
+        label.title = g.name;
+        const name = document.createElement('span');
+        name.textContent = g.name;
+        const count = document.createElement('small');
+        count.textContent = g.tabs.length;
+        label.append(name, count);
+        tabsEl.appendChild(label);
+      }
       const el = document.createElement('span');
+      el.dataset.bvid = t.bvid;
       el.className = 'tab' + (t.bvid === state.active ? ' active' : '');
       el.title = tabLabel(t);
       const name = document.createElement('span');
@@ -712,37 +750,12 @@
         }
         switchTo(t.bvid);
       });
-      // 把虚拟标签拖到浏览器标签栏：浏览器会按拖拽数据里的 URL 新开一个标签页；
-      // 后台提前按 BV 号把它标记为“原生标签”（不归并），确认新标签页出现后再把虚拟标签移出工作台。
+      // 顶栏保留原生拖出能力，组内和整组重排则在抽屉中进行。
       el.draggable = true;
-      el.addEventListener('dragstart', (ev) => {
-        if (disabled) { ev.preventDefault(); return; }
-        if (ev.target === close || (close.contains && close.contains(ev.target))) { ev.preventDefault(); return; }
-        const url = videoUrl(t.bvid, t.p);
-        dragOutBvid = t.bvid;
-        dragId++;
-        try {
-          ev.dataTransfer.effectAllowed = 'copyLink';
-          ev.dataTransfer.setData('text/uri-list', url);
-          ev.dataTransfer.setData('text/plain', url);
-          ev.dataTransfer.setDragImage(el, 20, 16);
-        } catch (e) { /* 某些环境不支持自定义拖动图 */ }
-        el.classList.add('dragging');
-        sendBg({ type: 'DRAG_OUT_ARM', bvid: t.bvid, dragId });
-        dlog('drag out start', t.bvid);
-      });
-      el.addEventListener('dragend', (ev) => {
-        el.classList.remove('dragging');
-        const bvid = dragOutBvid;
-        dragOutBvid = null;
-        if (!bvid) return;
-        const cancelled = ev.dataTransfer?.dropEffect === 'none';
-        sendBg({ type: 'DRAG_OUT_END', bvid, dragId, cancelled }).then((resp) => {
-          if (resp && resp.ok) {
-            dlog('drag out done', bvid);
-            removeTab(bvid);
-          }
-        });
+      close.addEventListener('mousedown', e => e.preventDefault());
+      el.addEventListener('dragstart', ev => startTabDrag(ev, el, t));
+      el.addEventListener('dragend', ev => {
+        if (sortDrag?.el === el) finishDrag(false, ev.dataTransfer?.dropEffect !== 'none');
       });
       tabsEl.appendChild(el);
     }
@@ -768,14 +781,11 @@
     const max = Math.max(0, tabsEl.scrollWidth - tabsEl.clientWidth);
     let left = 0;
     let right = 0;
-    const kids = [...tabsEl.children];
-    if (!(kids.length === 1 && kids[0].classList.contains('empty'))) {
-      for (const el of kids) {
-        const l = el.offsetLeft - tabsEl.offsetLeft;
-        const r = l + el.offsetWidth;
-        if (r <= sl + 1) left++;
-        else if (l >= sl + tabsEl.clientWidth - 1) right++;
-      }
+    for (const el of tabsEl.querySelectorAll('.tab')) {
+      const l = el.offsetLeft - tabsEl.offsetLeft;
+      const r = l + el.offsetWidth;
+      if (r <= sl + 1) left++;
+      else if (l >= sl + tabsEl.clientWidth - 1) right++;
     }
     shadow.getElementById('gradL').classList.toggle('on', sl > 1);
     shadow.getElementById('gradR').classList.toggle('on', max - sl > 1);
@@ -802,9 +812,9 @@
   let drawerOpen = false;
   let drawerCursor = -1;
   let drawerDownOnBack = false; // 按下时指针是否在抽屉外：只有按下和抬起都在外面才关闭
-  // 排序方式只存在这个页面会话里、不写进设置：刷新或新开页面时回到「打开时间」
-  let drawerSort = 'time'; // 'time' 打开时间 | 'follow' 关注分组 | 'up' UP 主
-  let followData = { state: 'idle', tags: [], map: {}, loggedIn: true, midsKey: '' };
+  let followKey = null;
+  let loadingFollow = false;
+  let followFailed = false;
   const foldedGroups = new Set();
 
   // B站 封面 CDN 支持 @<宽>w_<高>h_<裁切>c.<格式>，必须缩到 160×96 再用：
@@ -848,11 +858,13 @@
     });
   }
 
-  function makeDrawerRow(t) {
+  function makeDrawerRow(t, group = '') {
     const row = document.createElement('div');
     row.className = 'ditem' + (t.bvid === state.active ? ' active' : '');
     row.dataset.bvid = t.bvid;
+    row.dataset.group = group;
     const img = document.createElement('img');
+    img.draggable = false;
     img.className = 'dcover';
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -884,51 +896,11 @@
     return row;
   }
 
-  // 关注分组：-10 是 B站 的虚拟「特别关注」，排在所有自定义分组前面
-  function tagIndex() {
-    const idx = new Map([[-10, { name: '特别关注', order: -1 }]]);
-    let i = 0;
-    for (const t of followData.tags || []) {
-      if (t.tagid === -10) continue;
-      idx.set(t.tagid, { name: t.name || `分组 ${t.tagid}`, order: i++ });
-    }
-    return idx;
-  }
-
-  // 一个 UP 可能在多个分组里：只归到排序最靠前的那个，避免同一个标签在列表里出现两次
-  function followGroups(items) {
-    const idx = tagIndex();
-    const groups = new Map();
-    for (const t of items) {
-      const ids = (followData.map && followData.map[t.upMid]) || [];
-      let best = null;
-      for (const id of ids) {
-        const info = idx.get(id);
-        if (info && (!best || info.order < best.order)) best = { id, name: info.name, order: info.order };
-      }
-      const key = best ? `tag:${best.id}` : 'tag:none';
-      if (!groups.has(key)) {
-        groups.set(key, { key, name: best ? best.name : '未分组', order: best ? best.order : 1e9, tabs: [] });
-      }
-      groups.get(key).tabs.push(t);
-    }
-    return [...groups.values()].sort((a, b) => a.order - b.order);
-  }
-
-  function upGroups(items) {
-    const map = new Map();
-    for (const t of items) {
-      const name = t.up || '未知 UP 主';
-      if (!map.has(name)) map.set(name, { key: `up:${name}`, name, order: 0, tabs: [] });
-      map.get(name).tabs.push(t);
-    }
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
-  }
-
   function appendGroup(list, g) {
     const folded = foldedGroups.has(g.key);
     const head = document.createElement('div');
     head.className = 'dgroup' + (folded ? ' folded' : '');
+    head.dataset.group = g.key;
     const toggle = document.createElement('span');
     toggle.className = 'dgtoggle';
     toggle.textContent = folded ? '▸' : '▾';
@@ -941,7 +913,7 @@
     head.appendChild(toggle);
     head.appendChild(name);
     head.appendChild(count);
-    head.title = folded ? '展开' : '折叠';
+    head.title = (folded ? '展开' : '折叠') + ' · 长按并拖动调整组序';
     head.addEventListener('click', () => {
       if (folded) foldedGroups.delete(g.key);
       else foldedGroups.add(g.key);
@@ -950,13 +922,22 @@
     });
     list.appendChild(head);
     if (folded) return;
-    for (const t of g.tabs) list.appendChild(makeDrawerRow(t));
+    for (const t of g.tabs) list.appendChild(makeDrawerRow(t, g.key));
   }
 
   function renderDrawer() {
-    const list = shadow.getElementById('drawerList');
-    const q = String(shadow.getElementById('drawerSearch').value || '').trim().toLowerCase();
+    if (sortDrag) { renderAfterDrag = true; return; }
+    const list = drawerList;
+    const q = shadow.getElementById('drawerSearch').value.trim().toLowerCase();
     shadow.getElementById('drawerCount').textContent = state.tabs.length;
+    shadow.querySelectorAll('.dmode').forEach(el => {
+      const on = el.dataset.mode === state.sortMode;
+      el.classList.toggle('on', on);
+      el.title = on ? '再次点击退出排序' : '按' + el.textContent + '排序';
+    });
+    const reset = shadow.getElementById('resetOrder');
+    reset.hidden = !groupedMode(state.sortMode);
+    reset.disabled = !!q || !state.groupOrder?.[state.sortMode] || !groupDataReady(state);
     list.textContent = '';
     list.classList.toggle('no-cover', settings.drawerCover === false);
     const items = state.tabs.filter((t) => {
@@ -971,22 +952,19 @@
       drawerCursor = -1;
       return;
     }
-    if (drawerSort === 'time') {
-      items.forEach((t) => list.appendChild(makeDrawerRow(t)));
+    if (!groupedMode(state.sortMode)) {
+      items.forEach(t => list.appendChild(makeDrawerRow(t)));
     } else {
-      if (drawerSort === 'follow' && followData.state !== 'ready') {
+      const follow = state.sortMode === 'follow';
+      if (q || !groupDataReady(state) || (follow && (loadingFollow || followFailed || !state.followIndex?.loggedIn))) {
         const note = document.createElement('div');
         note.className = 'dnote';
-        note.textContent = followData.state === 'loading' ? '正在读取关注分组…' : '尚未读取关注分组';
-        list.appendChild(note);
-      } else if (drawerSort === 'follow' && !followData.loggedIn) {
-        const note = document.createElement('div');
-        note.className = 'dnote';
-        note.textContent = '未登录 B站，读不到关注分组，全部归入「未分组」';
+        note.textContent = q ? '搜索时暂停拖动排序' :
+          follow && followFailed ? '读取关注分组失败，重新打开列表可重试' :
+          !groupDataReady(state) || loadingFollow ? '正在读取分组资料…' : '未登录 B 站，全部归入未分组';
         list.appendChild(note);
       }
-      const groups = drawerSort === 'follow' ? followGroups(items) : upGroups(items);
-      for (const g of groups) appendGroup(list, g);
+      for (const g of tabGroups({ ...state, tabs: items })) appendGroup(list, g);
     }
     markCursor(list);
     const activeRow = list.querySelector('.ditem.active');
@@ -1004,22 +982,21 @@
     }
   }
 
+  // 新视频的 UP 资料可能晚于抽屉关闭。即使只剩顶栏，也要按最新的一批 UID 刷新。
   async function loadFollowIndex() {
-    const mids = [...new Set(state.tabs.map((t) => t.upMid).filter((m) => Number.isFinite(m) && m > 0))];
-    const key = mids.slice().sort((a, b) => a - b).join(',');
-    if (followData.state === 'loading') return;
-    if (followData.state === 'ready' && followData.midsKey === key) return;
-    followData = { ...followData, state: 'loading', midsKey: key };
-    renderDrawer();
+    const mids = [...new Set(state.tabs.map(t => t.upMid).filter(Boolean))].sort((a, b) => a - b);
+    const key = mids.join(',');
+    if (loadingFollow || key === followKey || !mids.length) return;
+    loadingFollow = true;
+    followFailed = false;
+    followKey = key;
     const resp = await sendBg({ type: 'FOLLOW_INDEX', mids });
-    followData = {
-      state: 'ready',
-      tags: resp && Array.isArray(resp.tags) ? resp.tags : [],
-      map: (resp && resp.map) || {},
-      loggedIn: !(resp && resp.loggedIn === false),
-      midsKey: key,
-    };
-    if (drawerOpen) renderDrawer();
+    loadingFollow = false;
+    if (!resp?.ok) followFailed = true;
+    if (state.sortMode === 'follow' && !disabled) {
+      loadFollowIndex();
+      if (drawerOpen) renderDrawer();
+    }
   }
 
   async function openDrawer() {
@@ -1029,14 +1006,18 @@
     shadow.getElementById('drawerBack').classList.add('show');
     applyDrawerWidth();
     renderDrawer();
-    dlog('drawer open', state.tabs.length, drawerSort);
+    dlog('drawer open', state.tabs.length, state.sortMode);
     await ensureTabInfo();
-    if (drawerSort === 'follow') await loadFollowIndex();
+    if (state.sortMode === 'follow') {
+      if (followFailed) followKey = null;
+      loadFollowIndex();
+    }
     try { shadow.getElementById('drawerSearch').focus(); } catch (e) {}
   }
 
   function closeDrawer() {
     if (!drawerOpen) return;
+    cancelDrawerDrag();
     drawerOpen = false;
     drawerDownOnBack = false;
     shadow.getElementById('drawerBack').classList.remove('show');
@@ -1138,23 +1119,6 @@
   }
 
   // ---------- 快捷键 ----------
-  function matchCombo(combo, e) {
-    if (!combo || !e) return false;
-    const parts = String(combo).toLowerCase().split('+').map((s) => s.trim()).filter(Boolean);
-    if (!parts.length) return false;
-    const key = parts[parts.length - 1];
-    const needCtrl = parts.includes('ctrl');
-    const needAlt = parts.includes('alt');
-    const needShift = parts.includes('shift');
-    const needMeta = parts.includes('meta') || parts.includes('cmd');
-    if (!!e.ctrlKey !== needCtrl) return false;
-    if (!!e.altKey !== needAlt) return false;
-    if (!!e.shiftKey !== needShift) return false;
-    if (!!e.metaKey !== needMeta) return false;
-    const k = String(e.key || '').toLowerCase();
-    return k === key;
-  }
-
   function isTypingTarget(target) {
     if (!target) return false;
     const tag = target.tagName;
@@ -1164,6 +1128,11 @@
   window.addEventListener('keydown', (e) => {
     if (disabled) return;
     if (e.key === 'Escape') {
+      if (sortDrag || pendingPress) {
+        e.stopPropagation();
+        if (!sortDrag?.top) { e.preventDefault(); cancelDrawerDrag(); }
+        return;
+      }
       const back = shadow.getElementById('modalBack');
       if (back && back.classList.contains('show')) { e.preventDefault(); e.stopPropagation(); closeSettings(); return; }
       if (drawerOpen) { e.preventDefault(); e.stopPropagation(); closeDrawer(); return; }
@@ -1232,18 +1201,168 @@
     }
   }, true);
 
-  // 从标签栏把虚拟标签往外拖时，不让浏览器把 URL 拖进页面里触发整页导航；
-  // 拖到浏览器标签栏（页面之外）由浏览器自己处理，页面收不到 dragover/drop。
-  window.addEventListener('dragover', (e) => {
-    if (!dragOutBvid) return;
-    e.preventDefault();
-    try { e.dataTransfer.dropEffect = 'none'; } catch (err) {}
-  }, true);
-  window.addEventListener('drop', (e) => {
-    if (!dragOutBvid) return;
+  // 顶栏使用原生拖放，保留 Edge 对 URL 的处理。抽屉用指针事件区分单击和长按。
+  function startTabDrag(ev, el, tab) {
+    if (disabled || sortDrag) { ev.preventDefault(); return; }
+    const url = videoUrl(tab.bvid, tab.p);
+    sortDrag = { top: true, el, mode: state.sortMode, action: 'tab', source: tab.bvid, id: ++dragId };
+    ev.dataTransfer.effectAllowed = 'all';
+    ev.dataTransfer.setData('text/uri-list', url);
+    ev.dataTransfer.setData('text/plain', url);
+    ev.dataTransfer.setDragImage(el, 20, 16);
+    el.classList.add('dragging');
+    sendBg({ type: 'DRAG_OUT_ARM', bvid: tab.bvid, dragId });
+  }
+
+  function locateDrop(d, x, y) {
+    d.target?.classList.remove('before', 'after');
+    d.target = null;
+    const list = d.top ? tabsEl : drawerList;
+    const rect = list.getBoundingClientRect();
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
+    if (d.top && groupedMode(d.mode)) return;
+    const hit = shadow.elementFromPoint(x, y);
+    if (!hit || hit.closest('.close, .dclose')) return;
+    const selector = d.top ? '.tab' : d.action === 'group' ? '.dgroup' : '.ditem';
+    let target = hit.closest(selector);
+    if (!target && hit === list) {
+      // 相邻标签之间的窄缝也能落下，列表之外的空白处不能。
+      target = [...list.querySelectorAll(selector)].find(el => {
+        const r = el.getBoundingClientRect();
+        return d.top ? x >= r.left - 4 && x <= r.right + 4 : y >= r.top - 3 && y <= r.bottom + 3;
+      });
+    }
+    if (!target || target === d.el || !list.contains(target)) return;
+    if (d.action === 'tab' && d.group !== target.dataset.group) return;
+    const r = target.getBoundingClientRect();
+    d.after = d.top ? x > r.left + r.width / 2 : y > r.top + r.height / 2;
+    if ((d.after ? target.nextElementSibling : target.previousElementSibling) === d.el) return;
+    d.target = target;
+    target.classList.add(d.after ? 'after' : 'before');
+  }
+
+  function previewDrop(x, y) {
+    const d = sortDrag;
+    cancelAnimationFrame(d.frame);
+    locateDrop(d, x, y);
+    if (d.top && groupedMode(d.mode)) return;
+    const list = d.top ? tabsEl : drawerList;
+    const r = list.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+    const edge = d.top ? 28 : 22;
+    const step = (d.top ? x - r.left : y - r.top) < edge ? -7 :
+      (d.top ? r.right - x : r.bottom - y) < edge ? 7 : 0;
+    if (!step) return;
+    const prop = d.top ? 'scrollLeft' : 'scrollTop';
+    const scroll = () => {
+      const pos = list[prop];
+      list[prop] += step;
+      if (pos === list[prop]) return;
+      locateDrop(d, x, y);
+      d.frame = requestAnimationFrame(scroll);
+    };
+    d.frame = requestAnimationFrame(scroll);
+  }
+
+  function finishDrag(commit, waitForNative = false) {
+    const d = sortDrag;
+    sortDrag = null;
+    cancelAnimationFrame(d.frame);
+    d.el.classList.remove('dragging');
+    d.target?.classList.remove('before', 'after');
+    if (d.action === 'group') {
+      drawerList.classList.remove('moving-groups');
+      drawerList.style.paddingTop = '';
+      drawerList.scrollTop = d.scrollTop;
+    }
+    if (d.top) {
+      // 页面内的 drop 永远不移除标签。页面外沿用原生页创建确认，不能只看光标效果。
+      sendBg({ type: 'DRAG_OUT_END', bvid: d.source, dragId: d.id, cancelled: !waitForNative }).then(resp => {
+        if (!commit && resp?.ok) removeTab(d.source);
+      });
+    }
+    if (commit && d.target) {
+      const target = d.action === 'group' ? d.target.dataset.group : d.target.dataset.bvid;
+      drawerCursor = -1;
+      sendBg({ type: 'SORT_TABS', mode: d.mode, action: d.action, group: d.group,
+        source: d.source, target, after: d.after });
+    }
+    if (renderAfterDrag) {
+      renderAfterDrag = false;
+      render();
+    }
+  }
+
+  window.addEventListener('dragover', e => {
+    if (!sortDrag?.top) return;
     e.preventDefault();
     e.stopPropagation();
+    previewDrop(e.clientX, e.clientY);
+    e.dataTransfer.dropEffect = sortDrag.target ? 'move' : 'none';
   }, true);
+  window.addEventListener('dragleave', e => {
+    if (sortDrag?.top && !e.relatedTarget) previewDrop(-1, -1);
+  }, true);
+  window.addEventListener('drop', e => {
+    if (!sortDrag?.top) return;
+    e.preventDefault();
+    e.stopPropagation();
+    locateDrop(sortDrag, e.clientX, e.clientY);
+    finishDrag(true);
+  }, true);
+
+  let ignoreDrawerClick = false;
+  drawerList.addEventListener('click', e => {
+    if (ignoreDrawerClick) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  drawerList.addEventListener('pointerdown', e => {
+    ignoreDrawerClick = false;
+    if (e.button !== 0 || !e.isPrimary || e.target.closest('.dclose') || sortDrag) return;
+    const el = e.target.closest('.ditem, .dgroup');
+    if (!el || shadow.getElementById('drawerSearch').value.trim()) return;
+    if (groupedMode(state.sortMode) && !groupDataReady(state)) return;
+    if (state.sortMode === 'follow' && (loadingFollow || followFailed)) return;
+    pendingPress = { el, x: e.clientX, y: e.clientY, time: e.timeStamp, id: e.pointerId };
+  });
+
+  window.addEventListener('pointermove', e => {
+    if (pendingPress && pendingPress.id === e.pointerId) {
+      const { el, x, y, time } = pendingPress;
+      if (!el.isConnected || !(e.buttons & 1)) { pendingPress = null; return; }
+      if (Math.hypot(e.clientX - x, e.clientY - y) < 5) return;
+      ignoreDrawerClick = true;
+      const group = el.classList.contains('dgroup');
+      if (group && e.timeStamp - time < 240) return;
+      pendingPress = null;
+      drawerList.setPointerCapture(e.pointerId);
+      sortDrag = { el, mode: state.sortMode, action: group ? 'group' : 'tab', pointer: e.pointerId,
+        group: el.dataset.group, source: group ? el.dataset.group : el.dataset.bvid, scrollTop: drawerList.scrollTop };
+      el.classList.add('dragging');
+      if (group) {
+        // 只临时收起视频行。长列表变短时，让拖动的组头仍停在指针附近。
+        const oldTop = el.getBoundingClientRect().top;
+        drawerList.classList.add('moving-groups');
+        drawerList.scrollTop = 0;
+        const offset = oldTop - el.getBoundingClientRect().top;
+        if (offset > 0) drawerList.style.paddingTop = offset + 'px';
+        else drawerList.scrollTop = -offset;
+      }
+    }
+    if (sortDrag?.pointer === e.pointerId) previewDrop(e.clientX, e.clientY);
+  }, true);
+  window.addEventListener('pointerup', e => {
+    pendingPress = null;
+    if (sortDrag?.pointer !== e.pointerId) return;
+    locateDrop(sortDrag, e.clientX, e.clientY);
+    finishDrag(true);
+  }, true);
+  function cancelDrawerDrag() {
+    pendingPress = null;
+    if (sortDrag && !sortDrag.top) finishDrag(false);
+  }
+  drawerList.addEventListener('lostpointercapture', cancelDrawerDrag);
+  window.addEventListener('pointercancel', cancelDrawerDrag, true);
+  window.addEventListener('blur', cancelDrawerDrag);
 
   // ---------- 主世界消息 ----------
   window.addEventListener('message', (ev) => {
@@ -1290,6 +1409,7 @@
 
   function stepDown() {
     if (disabled) return;
+    cancelDrawerDrag();
     cancelSwitch();
     disabled = true;
     confirmedHost = false;
@@ -1513,16 +1633,16 @@
     drawerCursor = -1;
     renderDrawer();
   });
-  shadow.querySelectorAll('.dmode').forEach((el) => {
+  shadow.querySelectorAll('.dmode').forEach(el => {
     el.addEventListener('click', () => {
-      const mode = el.dataset.mode;
-      if (mode === drawerSort) return;
-      drawerSort = mode;
+      if (sortDrag) return;
       drawerCursor = -1;
-      shadow.querySelectorAll('.dmode').forEach((x) => x.classList.toggle('on', x.dataset.mode === mode));
-      if (mode === 'follow') loadFollowIndex();
-      renderDrawer();
+      if (el.dataset.mode === 'follow') followKey = null;
+      sendBg({ type: 'SORT_TABS', action: 'mode', mode: el.dataset.mode });
     });
+  });
+  shadow.getElementById('resetOrder').addEventListener('click', () => {
+    if (!sortDrag) sendBg({ type: 'SORT_TABS', action: 'reset', mode: state.sortMode });
   });
   shadow.getElementById('cntL').addEventListener('click', () => openDrawer());
   shadow.getElementById('cntR').addEventListener('click', () => openDrawer());

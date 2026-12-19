@@ -101,7 +101,7 @@ async function render() {
   if (!closed.length) return;
   const h = document.createElement('div');
   h.className = 'hint';
-  h.textContent = '最近关闭';
+  h.textContent = '最近关闭 · ' + settings.restoreShortcut + ' 全部重新打开';
   box.appendChild(h);
   closed.slice().reverse().forEach((item) => {
     const row = document.createElement('div');
@@ -199,8 +199,18 @@ $('modalBack').addEventListener('mouseup', (e) => {
   if (modalDownOnBack && e.target === $('modalBack')) closeSettings();
   modalDownOnBack = false;
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && $('modalBack').classList.contains('show')) { e.preventDefault(); closeSettings(); }
+document.addEventListener('keydown', async (e) => {
+  if ($('modalBack').classList.contains('show')) {
+    if (e.key === 'Escape') { e.preventDefault(); closeSettings(); }
+    return;
+  }
+  if (e.repeat || !matchCombo(settings.restoreShortcut, e)) return;
+  e.preventDefault();
+  const resp = await chrome.runtime.sendMessage({ type: 'RESTORE_TAB' });
+  if (resp?.ok) {
+    const tab = resp.state.tabs.find(t => t.bvid === resp.bvid);
+    location.href = videoUrl(tab.bvid, tab.p);
+  }
 });
 
 (async () => {

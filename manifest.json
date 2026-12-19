@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "B站工作台",
-  "version": "1.4.6",
+  "version": "1.5.0",
   "description": "把多个 B站 视频标签页合并进一个真实的 B站 页面：保留 B站 原有界面和功能，切换时只换视频内容，不刷新页面",
   "permissions": [
     "tabs",
@@ -22,6 +22,8 @@
       ],
       "js": [
         "video-part.js",
+        "tab-order.js",
+        "shortcuts.js",
         "content.js"
       ],
       "run_at": "document_idle"
